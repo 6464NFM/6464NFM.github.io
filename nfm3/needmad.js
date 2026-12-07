@@ -1,9 +1,6 @@
 if (!isSecureContext) alert("NFM will not run outside of secure context!!! please use localhost or a server with HTTPS!!!")
 // mtouch = carIsGrounded
-// cd. = carDefinitun.
-rel1 = 0;
-rel2 = 0;
-stageLightsOn = false;
+
 /* ----- original modded files by Kirtide, HD textures by Maxine, further maddened by dmack6464 ----- */
 
 if (typeof customConfigLoaded === 'undefined') {
@@ -27,10 +24,7 @@ if (typeof customConfigLoaded === 'undefined') {
 loadTheMusic(); //defined in madloader, should only be run when monoMusic is defined!
 init();
 
-dynamicFOV = true;
-//gamePlaysItself = true;
-
-noEndScreenFade = true;
+dynamicFOV = false;
 
 //dont interact with these defaults
 tipsAlwaysEnabled = true;
@@ -47,6 +41,8 @@ newCarDown = false;
 hotStart = false;
 oldSpeed = 0;
 speedDifference = 0;
+slowDownFOV = 0;
+speedUpFOV = 0;
 
 /*
 nothing must pass this line...
@@ -293,606 +289,6 @@ function newrad3D() {
 		ownshade: false
 	};
 }
-
-
-
-
-function loadOldRad(file, rad) {
-	rad.loaded = 0;
-	var rawFile = new XMLHttpRequest();
-	rawFile.open("GET", file, true);
-	
-	rawFile.onreadystatechange = function () {
-		if (rawFile.readyState === 4 && (rawFile.status === 200 || rawFile.status === 0)) {
-			var text = rawFile.responseText;
-			var lines = text.split('\n');
-			
-			var verts = [];
-			var norms = [];
-			var texs = [];
-			var colors = [];
-			var indices = [];
-			var edgeIndices = [];
-			var vertIndex = 0;
-			var currentPoly = [];
-			var currentColor = [0.52, 0.73, 1.0, 1.0];
-			var hasGlass = false;
-			var fsVal = 1; // Default fs value (usually 1 or 0)
-			var isDecal = false;
-			var isLight = false;
-			var hasStonecold = false;
-			
-			// --- Legacy Scaling Variables (Defaults) ---
-			var f = 1.0;
-			var f1 = 1.0;
-			var scaleX = 1.0;
-			var scaleY = 1.0;
-			var scaleZ = 1.0;
-			
-			// Helper to compute a flat polygon normal
-			function calculatePolygonNormal(poly_3d) {
-				var nx = 0, ny = 0, nz = 0;
-				var n = poly_3d.length;
-				for (var i = 0; i < n; i++) {
-					var p1 = poly_3d[i];
-					var p2 = poly_3d[(i + 1) % n];
-					nx += (p1[1] - p2[1]) * (p1[2] + p2[2]);
-					ny += (p1[2] - p2[2]) * (p1[0] + p2[0]);
-					nz += (p1[0] - p2[0]) * (p1[1] + p2[1]);
-				}
-				var len = Math.sqrt(nx * nx + ny * ny + nz * nz);
-				if (len > 1e-6) {
-					return [-nx / len, -ny / len, -nz / len];
-				}
-				return [0, -1, 0];
-			}
-
-			// Helper to find 2D line segment intersection (with epsilon vertex tolerance)
-			function getIntersection2D(p1, p2, p3, p4) {
-				let x1 = p1[0], y1 = p1[1];
-				let x2 = p2[0], y2 = p2[1];
-				let x3 = p3[0], y3 = p3[1];
-				let x4 = p4[0], y4 = p4[1];
-				
-				let denom = (y4 - y3) * (x2 - x1) - (x4 - x3) * (y2 - y1);
-				if (Math.abs(denom) < 1e-9) return null; // Parallel or collinear
-				
-				let ua = ((x4 - x3) * (y1 - y3) - (y4 - y3) * (x1 - x3)) / denom;
-				let ub = ((x2 - x1) * (y1 - y3) - (y2 - y1) * (x1 - x3)) / denom;
-				
-				let eps = 1e-3; // Prevent splitting directly at shared segment endpoints
-				if (ua > eps && ua < 1 - eps && ub > eps && ub < 1 - eps) {
-					return {
-						x: x1 + ua * (x2 - x1),
-						y: y1 + ua * (y2 - y1),
-						ua: ua,
-						ub: ub
-					};
-				}
-				return null;
-			}
-
-			// Find best projection plane by maximizing projected 2D Newell Area
-			function getBestProjectionPlane(indices, verts) {
-				let area_yz = 0, area_xz = 0, area_xy = 0;
-				let n = indices.length;
-				for (let i = 0; i < n; i++) {
-					let p1_idx = indices[i];
-					let p2_idx = indices[(i + 1) % n];
-					let p1 = [verts[p1_idx * 3], verts[p1_idx * 3 + 1], verts[p1_idx * 3 + 2]];
-					let p2 = [verts[p2_idx * 3], verts[p2_idx * 3 + 1], verts[p2_idx * 3 + 2]];
-					area_yz += (p1[1] - p2[1]) * (p1[2] + p2[2]);
-					area_xz += (p1[0] - p2[0]) * (p1[2] + p2[2]);
-					area_xy += (p1[0] - p2[0]) * (p1[1] + p2[1]);
-				}
-				area_yz = Math.abs(area_yz);
-				area_xz = Math.abs(area_xz);
-				area_xy = Math.abs(area_xy);
-				
-				if (area_yz >= area_xz && area_yz >= area_xy) return 'yz';
-				if (area_xz >= area_yz && area_xz >= area_xy) return 'xz';
-				return 'xy';
-			}
-
-			// Divide-and-conquer loops split at 2D intersection crossings
-			function splitLoop(indices, depth = 0) {
-				if (depth > 10) return [indices]; // Prevent runaway recursion
-				let n = indices.length;
-				if (n < 3) return [];
-				
-				// Determine the original main projection plane for finding intersections
-				let loopPlane = getBestProjectionPlane(indices, verts);
-				
-				let loop2D = indices.map(idx => {
-					let x = verts[idx * 3];
-					let y = verts[idx * 3 + 1];
-					let z = verts[idx * 3 + 2];
-					if (loopPlane === 'yz') return [y, z];
-					if (loopPlane === 'xz') return [x, z];
-					return [x, y];
-				});
-				
-				for (let i = 0; i < n; i++) {
-					for (let j = i + 2; j < n; j++) {
-						if (i === 0 && j === n - 1) continue; // Skip adjacent segments
-						
-						let inter = getIntersection2D(
-							loop2D[i], loop2D[(i + 1) % n],
-							loop2D[j], loop2D[(j + 1) % n]
-						);
-						
-						if (inter) {
-							let idx_i = indices[i];
-							let idx_ip1 = indices[(i + 1) % n];
-							let idx_j = indices[j];
-							let idx_jp1 = indices[(j + 1) % n];
-							
-							// Linearly interpolate 3D coordinates for Segment 1 (i -> i+1)
-							let x_inter1 = verts[idx_i * 3] + inter.ua * (verts[idx_ip1 * 3] - verts[idx_i * 3]);
-							let y_inter1 = verts[idx_i * 3 + 1] + inter.ua * (verts[idx_ip1 * 3 + 1] - verts[idx_i * 3 + 1]);
-							let z_inter1 = verts[idx_i * 3 + 2] + inter.ua * (verts[idx_ip1 * 3 + 2] - verts[idx_i * 3 + 2]);
-							
-							// Linearly interpolate 3D coordinates for Segment 2 (j -> j+1)
-							let x_inter2 = verts[idx_j * 3] + inter.ub * (verts[idx_jp1 * 3] - verts[idx_j * 3]);
-							let y_inter2 = verts[idx_j * 3 + 1] + inter.ub * (verts[idx_jp1 * 3 + 1] - verts[idx_j * 3 + 1]);
-							let z_inter2 = verts[idx_j * 3 + 2] + inter.ub * (verts[idx_jp1 * 3 + 2] - verts[idx_j * 3 + 2]);
-							
-							// Inject split vertices into global vertex arrays
-							let new_idx1 = verts.length / 3;
-							verts.push(x_inter1, y_inter1, z_inter1);
-							norms.push(0, 1, 0);
-							texs.push(0.5, 0.5);
-							colors.push(...currentColor);
-							vertIndex++;
-							
-							let new_idx2 = verts.length / 3;
-							verts.push(x_inter2, y_inter2, z_inter2);
-							norms.push(0, 1, 0);
-							texs.push(0.5, 0.5);
-							colors.push(...currentColor);
-							vertIndex++;
-							
-							// Divide indices list into Loop 1 and Loop 2
-							let loop1 = [];
-							for (let k = (i + 1) % n; k !== (j + 1) % n; k = (k + 1) % n) {
-								loop1.push(indices[k]);
-							}
-							loop1.push(new_idx2);
-							
-							let loop2 = [];
-							for (let k = (j + 1) % n; k !== (i + 1) % n; k = (k + 1) % n) {
-								loop2.push(indices[k]);
-							}
-							loop2.push(new_idx1);
-							
-							// Recursively resolve any remaining intersections
-							return splitLoop(loop1, depth + 1).concat(splitLoop(loop2, depth + 1));
-						}
-					}
-				}
-				return [indices];
-			}
-
-			// Pre-processor to recursively dissolve polyhacked backtracks/detours
-			function removeSimpleFlaps(indicesList, verts3D, tol) {
-				if (!tol) tol = 1e-5;
-				var path = [];
-				for (var i = 0; i < indicesList.length; i++) {
-					path.push(indicesList[i]);
-				}
-				
-				function distanceSq(vi1, vi2) {
-					var x1 = verts3D[vi1 * 3], y1 = verts3D[vi1 * 3 + 1], z1 = verts3D[vi1 * 3 + 2];
-					var x2 = verts3D[vi2 * 3], y2 = verts3D[vi2 * 3 + 1], z2 = verts3D[vi2 * 3 + 2];
-					return (x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2) + (z1 - z2) * (z1 - z2);
-				}
-				
-				var changed = true;
-				while (changed && path.length >= 3) {
-					changed = false;
-					var i = 0;
-					while (i < path.length && path.length >= 3) {
-						var vi_prev = path[(i - 1 + path.length) % path.length];
-						var vi_curr = path[i];
-						var vi_next = path[(i + 1) % path.length];
-						
-						if (distanceSq(vi_prev, vi_next) < tol) {
-							var idx_next = (i + 1) % path.length;
-							if (idx_next > i) {
-								path.splice(idx_next, 1);
-								path.splice(i, 1);
-							} else {
-								path.splice(i, 1);
-								path.splice(idx_next, 1);
-							}
-							changed = true;
-							break;
-						}
-						i++;
-					}
-				}
-				return path;
-			}
-			
-			// Helper to triangulate clean simple polygons symmetrically and robustly
-			function triangulatePolygon(poly_3d) {
-				var n = poly_3d.length;
-				if (n < 3) return [];
-				if (n === 3) return [[0, 1, 2]];
-				
-				// Calculate Newell normal (areas)
-				var mx = 0, my = 0, mz = 0;
-				for (var i = 0; i < n; i++) {
-					var p1 = poly_3d[i];
-					var p2 = poly_3d[(i + 1) % n];
-					mx += (p1[1] - p2[1]) * (p1[2] + p2[2]);
-					my += (p1[2] - p2[2]) * (p1[0] + p2[0]);
-					mz += (p1[0] - p2[0]) * (p1[1] + p2[1]);
-				}
-				
-				var area_yz_newell = Math.abs(mx) * 0.5;
-				var area_xz_newell = Math.abs(my) * 0.5;
-				var area_xy_newell = Math.abs(mz) * 0.5;
-				
-				// Calculate 3D bounding box dimensions
-				var minX = poly_3d[0][0], maxX = poly_3d[0][0];
-				var minY = poly_3d[0][1], maxY = poly_3d[0][1];
-				var minZ = poly_3d[0][2], maxZ = poly_3d[0][2];
-				for (var i = 1; i < n; i++) {
-					if (poly_3d[i][0] < minX) minX = poly_3d[i][0];
-					if (poly_3d[i][0] > maxX) maxX = poly_3d[i][0];
-					if (poly_3d[i][1] < minY) minY = poly_3d[i][1];
-					if (poly_3d[i][1] > maxY) maxY = poly_3d[i][1];
-					if (poly_3d[i][2] < minZ) minZ = poly_3d[i][2];
-					if (poly_3d[i][2] > maxZ) maxZ = poly_3d[i][2];
-				}
-				
-				var rx = maxX - minX;
-				var ry = maxY - minY;
-				var rz = maxZ - minZ;
-				
-				var bbox_yz = ry * rz;
-				var bbox_xz = rx * rz;
-				var bbox_xy = rx * ry;
-				
-				// Unified Scoring: Newell area weighted by spatial BBox spread
-				var score_yz = area_yz_newell * bbox_yz;
-				var score_xz = area_xz_newell * bbox_xz;
-				var score_xy = area_xy_newell * bbox_xy;
-				
-				var poly_2d = [];
-				if (score_yz >= score_xz && score_yz >= score_xy) {
-					for (var i = 0; i < n; i++) {
-						poly_2d.push([poly_3d[i][1], poly_3d[i][2]]);
-					}
-				} else if (score_xz >= score_yz && score_xz >= score_xy) {
-					for (var i = 0; i < n; i++) {
-						poly_2d.push([poly_3d[i][0], poly_3d[i][2]]);
-					}
-				} else {
-					for (var i = 0; i < n; i++) {
-						poly_2d.push([poly_3d[i][0], poly_3d[i][1]]);
-					}
-				}
-				
-				function area2D(p1, p2, p3) {
-					return (p2[0] - p1[0]) * (p3[1] - p1[1]) - (p3[0] - p1[0]) * (p2[1] - p1[1]);
-				}
-				
-				var s = 0;
-				for (var i = 0; i < n; i++) {
-					var p1 = poly_2d[i];
-					var p2 = poly_2d[(i + 1) % n];
-					s += (p2[0] - p1[0]) * (p2[1] + p1[1]);
-				}
-				var isCCW = s < 0;
-				
-				function isCoincident(p, a, b, c, tol) {
-					if (!tol) tol = 1e-5;
-					var d1 = (p[0] - a[0])*(p[0] - a[0]) + (p[1] - a[1])*(p[1] - a[1]);
-					var d2 = (p[0] - b[0])*(p[0] - b[0]) + (p[1] - b[1])*(p[1] - b[1]);
-					var d3 = (p[0] - c[0])*(p[0] - c[0]) + (p[1] - c[1])*(p[1] - c[1]);
-					return d1 < tol || d2 < tol || d3 < tol;
-				}
-				
-				function isPointInTriangle(p, a, b, c) {
-					if (isCoincident(p, a, b, c)) return false;
-					var areaABC = Math.abs(area2D(a, b, c));
-					var areaPAB = Math.abs(area2D(p, a, b));
-					var areaPBC = Math.abs(area2D(p, b, c));
-					var areaPCA = Math.abs(area2D(p, c, a));
-					return Math.abs(areaABC - (areaPAB + areaPBC + areaPCA)) < 1e-4;
-				}
-				
-				var indices = [];
-				for (var i = 0; i < n; i++) indices.push(i);
-				var triangles = [];
-				
-				var attempts = 0;
-				var maxAttempts = n * n;
-				while (indices.length >= 3 && attempts < maxAttempts) {
-					attempts++;
-					
-					var bestEarIndex = -1;
-					var maxAbsX = -1;
-					
-					// Evaluate all valid ears to select the one furthest from center plane (largest absolute X)
-					for (var i = 0; i < indices.length; i++) {
-						var prev_idx = indices[(i - 1 + indices.length) % indices.length];
-						var curr_idx = indices[i];
-						var next_idx = indices[(i + 1) % indices.length];
-						
-						var p_prev = poly_2d[prev_idx];
-						var p_curr = poly_2d[curr_idx];
-						var p_next = poly_2d[next_idx];
-						
-						var val = area2D(p_prev, p_curr, p_next);
-						var isConvex = isCCW ? (val > 1e-5) : (val < -1e-5);
-						
-						if (isConvex) {
-							var isEar = true;
-							for (var k = 0; k < indices.length; k++) {
-								var idx = indices[k];
-								if (idx === prev_idx || idx === curr_idx || idx === next_idx) continue;
-								if (isPointInTriangle(poly_2d[idx], p_prev, p_curr, p_next)) {
-									isEar = false;
-									break;
-								}
-							}
-							
-							if (isEar) {
-								var absX = Math.abs(poly_3d[curr_idx][0]);
-								if (absX > maxAbsX) {
-									maxAbsX = absX;
-									bestEarIndex = i;
-								}
-							}
-						}
-					}
-					
-					if (bestEarIndex === -1) {
-						break;
-					}
-					
-					var prev_idx = indices[(bestEarIndex - 1 + indices.length) % indices.length];
-					var curr_idx = indices[bestEarIndex];
-					var next_idx = indices[(bestEarIndex + 1) % indices.length];
-					
-					triangles.push([prev_idx, curr_idx, next_idx]);
-					indices.splice(bestEarIndex, 1);
-				}
-				
-				// Fallback
-				if (indices.length >= 3) {
-					for (var j = 1; j < indices.length - 1; j++) {
-						triangles.push([indices[0], indices[j], indices[j + 1]]);
-					}
-				}
-				
-				return triangles;
-			}
-			
-			for (var i = 0; i < lines.length; i++) {
-				var line = lines[i].trim();
-				
-				if (line === "<p>") {
-					fsVal = 1; // Reset per polygon
-					isDecal = false;
-					isLight = false;
-					continue;
-				}
-				
-				if (line.startsWith("c(")) {
-					var parts = line.substring(2, line.length-1).split(',');
-					currentColor = [
-						parseInt(parts[0]||133)/255,
-						parseInt(parts[1]||186)/255,
-						parseInt(parts[2]||255)/255,
-						1.0
-					];
-				}
-				
-				if (line.startsWith("glass")) {
-					currentColor = [133/255, 186/255, 255/255, 0.4];
-					hasGlass = true;
-				}
-				if (line.startsWith("fs(")) {
-						fsVal = parseInt(line.substring(3, line.indexOf(")")));
-				}
-				// Detect light tags (supports lightF, lightF., etc.)
-				if (line.includes("lightF") || line.includes("lightB") || line.includes("light")) {
-					isLight = true;
-				}
-				// Detect negative gr values (e.g., gr(-14) or gr(-25))
-				if (line.startsWith("gr(")) {
-					var grVal = parseInt(line.substring(3, line.indexOf(")")));
-					if (grVal < 0) {
-						isDecal = true;
-					}
-				}
-				
-				// Detect the stonecold directive at the start of the file
-				if (line.startsWith("stonecold")) {
-					hasStonecold = true;
-				}
-				if (line.startsWith("newstone")) {
-					hasStonecold = true;
-				}
-				
-				// --- Parse Legacy Scale Command Directives ---
-				if (line.startsWith("div")) {
-					f = getIntValue("div", line, 0) / 10.0;
-				}
-				if (line.startsWith("idiv")) {
-					f = getIntValue("idiv", line, 0) / 100.0;
-				}
-				if (line.startsWith("iwid")) {
-					f1 = getIntValue("iwid", line, 0) / 100.0;
-				}
-				if (line.startsWith("ScaleX")) {
-					scaleX = getIntValue("ScaleX", line, 0) / 100.0;
-				}
-				if (line.startsWith("ScaleY")) {
-					scaleY = getIntValue("ScaleY", line, 0) / 100.0;
-				}
-				if (line.startsWith("ScaleZ")) {
-					scaleZ = getIntValue("ScaleZ", line, 0) / 100.0;
-				}
-				
-				// --- Parse and Scale Vertex Positions ---
-				if (line.startsWith("p(")) {
-					var coords = line.substring(2, line.length-1).split(',');
-					if (coords.length >= 3) {
-						let x = -parseFloat(coords[0]);
-						let y = parseFloat(coords[1]);
-						let z = parseFloat(coords[2]);
-						
-						// normally 0.1, higher for ease of debugging
-						let vx = x * f * f1 * scaleX * 0.1;
-						let vy = -y * f * scaleY * 0.1;
-						let vz = z * f * scaleZ * 0.1;
-						
-						verts.push(vx, vy, vz);
-						norms.push(0, 1, 0); // Temporary placeholder normal
-						texs.push(0.5, 0.5);
-						colors.push(...currentColor);
-						
-						currentPoly.push(vertIndex++);
-					}
-				}
-				
-				if (line === "</p>" || (i === lines.length-1 && currentPoly.length > 2)) {
-					if (currentPoly.length >= 3) {
-						// 1. Simplify polyhacked flaps and bridges (strictly in 3D first)
-						var cleanedPoly = removeSimpleFlaps(currentPoly, verts);
-						
-						if (cleanedPoly.length >= 3) {
-							// 2. Perform 2D segment intersection splits recursively
-							var subLoops = splitLoop(cleanedPoly);
-							
-							for (var s = 0; s < subLoops.length; s++) {
-								var subLoop = subLoops[s];
-								if (subLoop.length < 3) continue;
-								
-								// 3. Extract 3D coordinates for the remaining vertices in this sub-loop
-								var subLoopVerts3D = [];
-								for (var j = 0; j < subLoop.length; j++) {
-									var vi = subLoop[j];
-									subLoopVerts3D.push([
-										verts[vi * 3],
-										verts[vi * 3 + 1],
-										verts[vi * 3 + 2]
-									]);
-								}
-								
-								// 4. Calculate normal for current sub-loop
-								var pNormal = calculatePolygonNormal(subLoopVerts3D);
-								if (fsVal < 0) {
-									pNormal[0] = -pNormal[0];
-									pNormal[1] = -pNormal[1];
-									pNormal[2] = -pNormal[2];
-								}
-								
-								// Overwrite placeholder normals for all vertices in this sub-loop
-								
-								normalScale = 1.0;
-								if (isDecal) normalScale = 2.0;
-								if (isLight) normalScale = 3.0;
-								for (var k = 0; k < subLoop.length; k++) {
-									var vi = subLoop[k];
-									norms[vi * 3] = pNormal[0] * normalScale;
-									norms[vi * 3 + 1] = pNormal[1] * normalScale;
-									norms[vi * 3 + 2] = pNormal[2] * normalScale;
-								}
-								
-								// 5. Triangulate clean, symmetrical polygon structures independently on local best plane
-								var polyTriangles = triangulatePolygon(subLoopVerts3D);
-								
-								// 6. Map back to global WebGL element indices
-								for (var t = 0; t < polyTriangles.length; t++) {
-									var tri = polyTriangles[t];
-									indices.push(
-										subLoop[tri[0]],
-										subLoop[tri[1]],
-										subLoop[tri[2]]
-									);
-								}
-								
-								// Edges for outline
-								if (!isLight) {
-									for (var k = 0; k < subLoop.length; k++) {
-										edgeIndices.push(subLoop[k]);
-										edgeIndices.push(subLoop[(k + 1) % subLoop.length]);
-									}
-								}
-							}
-						}
-					}
-					currentPoly = [];
-				}
-			}
-			
-			// Main WebGL buffers...
-			
-			// Main buffers
-			rad.vbuf = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
-			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
-			
-			rad.nbuf = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, rad.nbuf);
-			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(norms), gl.STATIC_DRAW);
-			
-			rad.tbuf = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, rad.tbuf);
-			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(texs), gl.STATIC_DRAW);
-			
-			rad.cbuf = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, rad.cbuf);
-			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(colors), gl.STATIC_DRAW);
-			
-			rad.ibuf = gl.createBuffer();
-			gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, rad.ibuf);
-			gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
-			
-			// Edge buffer (corrected: duplicate 'send' and buffer creation removed)
-			rad.edgebuf = gl.createBuffer();
-			gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, rad.edgebuf);
-			gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(edgeIndices), gl.STATIC_DRAW);
-			rad.edgeCount = edgeIndices.length;
-			
-			// Store the flag on the rad object for the rendering method
-			rad.hasStonecold = hasStonecold;
-
-			// --- OPTIMIZATION: Create solid or semi-transparent black color buffer ---
-			var alphaValue = hasStonecold ? 0.1 : 1.0; // Try adjusting 0.35 to find the opacity you prefer
-			var blackColor = new Float32Array(rad.edgeCount * 4);
-			for (var i = 0; i < blackColor.length; i += 4) {
-				blackColor[i] = 0.0;
-				blackColor[i+1] = 0.0;
-				blackColor[i+2] = 0.0;
-				blackColor[i+3] = alphaValue; 
-			}
-			rad.edgeColorBuf = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, rad.edgeColorBuf);
-			gl.bufferData(gl.ARRAY_BUFFER, blackColor, gl.STATIC_DRAW);
-			
-			rad.ni = indices.length;
-			rad.nt = 1;
-			rad.mat = mat4.create();
-			rad.loaded = 1;
-			rad.alpha = hasGlass ? 1 : 0;
-			rad.ownlight = true;
-			rad.hasEdges = true;
-			
-			console.log(`Loaded .rad: ${file} | ${vertIndex} verts`);
-		}
-	};
-	rawFile.send(null); // This is the only place rawFile.send(null) should be called (outside of the callback)
-}
-
-
-
 function loadrad3D(file, rad) {
 	rad.loaded = 0;
 	var rawFile = new XMLHttpRequest();
@@ -2087,137 +1483,7 @@ function drawparticle(rad) {
 		}
 	}
 }
-
-
 function drawrad3D(rad) {
-	if (!rad.loaded) return;
-
-	if (rad.alpha) {
-		gl.enable(gl.BLEND);
-		if (rad.alpha == 1) {
-			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-		}
-		if (rad.alpha == 2) {
-			gl.blendFunc(gl.ONE_MINUS_CONSTANT_COLOR, gl.DST_COLOR);
-		}
-		if (rad.alpha == 3) {
-			gl.blendFunc(gl.ONE_MINUS_CONSTANT_COLOR, gl.DST_ALPHA);
-		}
-	}
-
-	var pro = 1;
-	if (rad.cbuf) {
-		pro = 5; // Maps legacy colored-buffered models to Program 5 instead of 0
-	} else {
-		if (rad.ownshade) pro = 2;
-		if (rad.ownlight) {
-			pro = 3;
-			if (rad.ownshade) pro = 4;
-		}
-	}
-
-	if (rad.mat == null) rad.mat = [];
-	rad.mat[12] = (rad.x - camx);
-	rad.mat[13] = (rad.y - camy);
-	rad.mat[14] = (rad.z - camz);
-
-	var normalMatrix = null;
-	if (pro == 1 || pro == 5) { // Compute standard normal matrix calculations for program 5 as well
-		normalMatrix = mat4.create();
-		mat4.invert(normalMatrix, rad.mat);
-		mat4.transpose(normalMatrix, normalMatrix);
-	}
-
-	// === MAIN MODEL DRAW ===
-	gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
-	gl.vertexAttribPointer(programInfo[pro].attribLocations.vertexPosition, 3, gl.FLOAT, false, 0, 0);
-	gl.enableVertexAttribArray(programInfo[pro].attribLocations.vertexPosition);
-
-	if (pro == 1 || pro == 5) { // Bind computed flat normals
-		gl.bindBuffer(gl.ARRAY_BUFFER, rad.nbuf);
-		gl.vertexAttribPointer(programInfo[pro].attribLocations.vertexNormal, 3, gl.FLOAT, false, 0, 0);
-		gl.enableVertexAttribArray(programInfo[pro].attribLocations.vertexNormal);
-	}
-
-	if (pro === 0 || pro === 5) {
-		gl.bindBuffer(gl.ARRAY_BUFFER, rad.cbuf);
-		gl.vertexAttribPointer(programInfo[pro].attribLocations.vertexColor, 4, gl.FLOAT, false, 0, 0);
-		gl.enableVertexAttribArray(programInfo[pro].attribLocations.vertexColor);
-	} else {
-		gl.bindBuffer(gl.ARRAY_BUFFER, rad.tbuf);
-		gl.vertexAttribPointer(programInfo[pro].attribLocations.textureCoord, 2, gl.FLOAT, false, 0, 0);
-		gl.enableVertexAttribArray(programInfo[pro].attribLocations.textureCoord);
-	}
-
-	gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, rad.ibuf);
-	gl.useProgram(programInfo[pro].program);
-	// --- Safe Uniform Guard for Program 5 ---
-	if (pro == 5 && programInfo[5].uniformLocations.applySnapFilter) {
-		gl.uniform1f(programInfo[5].uniformLocations.applySnapFilter, stageLightsOn ? 0.0 : 1.0);
-	}
-
-	gl.uniformMatrix4fv(programInfo[pro].uniformLocations.projectionMatrix, false, cmat);
-	gl.uniformMatrix4fv(programInfo[pro].uniformLocations.modelViewMatrix, false, rad.mat);
-	if (pro == 1 || pro == 5) {
-		gl.uniformMatrix4fv(programInfo[pro].uniformLocations.normalMatrix, false, normalMatrix);
-	}
-
-	if (pro !== 0 && pro !== 5) {
-		gl.activeTexture(gl.TEXTURE0);
-		if (!rad.tgn) {
-			if (rad.nt == 1) {
-				gl.bindTexture(gl.TEXTURE_2D, rad.texture);
-			} else {
-				gl.bindTexture(gl.TEXTURE_2D, rad.texture[rad.ont]);
-			}
-		} else {
-			gl.bindTexture(gl.TEXTURE_2D, tgroup[(rad.tgn - 1)].texture);
-		}
-		gl.uniform1i(programInfo[pro].uniformLocations.uSampler, 0);
-	}
-
-	gl.drawElements(gl.TRIANGLES, rad.ni, gl.UNSIGNED_SHORT, 0);
-
-	// === BLACK OUTLINES FOR LEGACY .rad MODELS ===
-	// === BLACK OUTLINES FOR LEGACY .rad MODELS ===
-	if (rad.hasEdges && rad.edgebuf && rad.edgeColorBuf) {
-		
-		// If the model uses stonecold(), we enable blending to make the outlines transparent.
-		// Otherwise, they remain solid.
-		if (rad.hasStonecold) {
-			gl.enable(gl.BLEND);
-			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-		} else {
-			gl.disable(gl.BLEND);
-		}
-		
-		gl.useProgram(programInfo[0].program); // Uses Program 0 (unshaded)
-		
-		gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
-		gl.vertexAttribPointer(programInfo[0].attribLocations.vertexPosition, 3, gl.FLOAT, false, 0, 0);
-		gl.enableVertexAttribArray(programInfo[0].attribLocations.vertexPosition);
-		
-		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, rad.edgebuf);
-		
-		gl.bindBuffer(gl.ARRAY_BUFFER, rad.edgeColorBuf);
-		gl.vertexAttribPointer(programInfo[0].attribLocations.vertexColor, 4, gl.FLOAT, false, 0, 0);
-		gl.enableVertexAttribArray(programInfo[0].attribLocations.vertexColor);
-		
-		gl.uniformMatrix4fv(programInfo[0].uniformLocations.projectionMatrix, false, cmat);
-		gl.uniformMatrix4fv(programInfo[0].uniformLocations.modelViewMatrix, false, rad.mat);
-		
-		gl.lineWidth(2.5);
-		gl.drawElements(gl.LINES, rad.edgeCount, gl.UNSIGNED_SHORT, 0);
-		
-		// Clean up: Disable blending if it was enabled, to keep WebGL state clean for the next draw call
-		if (rad.hasStonecold) {
-			gl.disable(gl.BLEND);
-		}
-	}
-}
-
-
-function drawrad3DUnmodified(rad) {
 	if (rad.loaded) {
 		if (rad.alpha) {
 			gl.enable(gl.BLEND);
@@ -2320,71 +1586,8 @@ function setworld(snap, fogc, ldx, ldy, ldz, fogdist) {
 	fsSource[3] = `precision mediump float;varying highp vec2 vTextureCoord; varying highp vec3 vLighting; varying vec3 v_posf;uniform sampler2D uSampler; highp vec4 u_fogColor=vec4(` + fogcol[0] + `,` + fogcol[1] + `,` + fogcol[2] + `,1);highp float u_fogNear=` + fogstart + `.0;highp float u_fogFar=` + fogend + `.0; void main(void) { highp vec4 texelColor = texture2D(uSampler, vTextureCoord); float abx=abs(v_posf.x); float aby=abs(v_posf.y); float abz=abs(v_posf.z); float fct=(abs(abx-abz)/(abx+abz)); float mav=((abx+abz)/(2.0-fct)); float fogDistance=((mav+(mav*(1.0-fct)*0.414))+(aby*0.5)); float fogAmount = smoothstep(u_fogNear, u_fogFar, fogDistance);highp vec4 color=vec4(texelColor.rgb * vLighting, texelColor.a); gl_FragColor = mix(color, u_fogColor, fogAmount); }`;
 	vsSource[4] = `attribute vec4 aVertexPosition; attribute vec2 aTextureCoord; uniform mat4 uModelViewMatrix; uniform mat4 uProjectionMatrix; varying highp vec2 vTextureCoord; varying highp vec3 vLighting; varying vec3 v_posf;void main(void) { gl_Position = uProjectionMatrix * uModelViewMatrix * aVertexPosition; vTextureCoord = aTextureCoord; highp vec3 ambientLight=vec3(1,1,1); vLighting = ambientLight; v_posf = (uModelViewMatrix * aVertexPosition).xyz; }`;
 	fsSource[4] = `precision mediump float;varying highp vec2 vTextureCoord; varying highp vec3 vLighting; varying vec3 v_posf;uniform sampler2D uSampler; highp vec4 u_fogColor=vec4(` + fogcol[0] + `,` + fogcol[1] + `,` + fogcol[2] + `,1);highp float u_fogNear=` + fogstart + `.0;highp float u_fogFar=` + fogend + `.0; void main(void) { highp vec4 texelColor = texture2D(uSampler, vTextureCoord); float abx=abs(v_posf.x); float aby=abs(v_posf.y); float abz=abs(v_posf.z); float fct=(abs(abx-abz)/(abx+abz)); float mav=((abx+abz)/(2.0-fct)); float fogDistance=((mav+(mav*(1.0-fct)*0.414))+(aby*0.5)); float fogAmount = smoothstep(u_fogNear, u_fogFar, fogDistance);highp vec4 color=vec4(texelColor.rgb * vLighting, texelColor.a); gl_FragColor = mix(color, u_fogColor, fogAmount); }`;
-	
-	// Custom Flat Shading Shader for legacy colored .rad models
-	vsSource[5] = `
-		attribute vec4 aVertexPosition; 
-		attribute vec4 aVertexColor; 
-		attribute vec3 aVertexNormal; 
-		uniform mat4 uModelViewMatrix; 
-		uniform mat4 uProjectionMatrix; 
-		uniform mat4 uNormalMatrix; 
-		uniform float applySnapFilter; 
-		varying lowp vec4 vColor; 
-		varying vec3 v_posf; 
-		void main(void) { 
-			gl_Position = uProjectionMatrix * uModelViewMatrix * aVertexPosition; 
-			v_posf = (uModelViewMatrix * aVertexPosition).xyz; 
-			
-			float normalLength = length(aVertexNormal);
-			
-			// --- Normal-Length Decoder ---
-			// If scale is > 1.5, it's a decal. If scale is > 2.5, it is also a light.
-			bool isDecal = (normalLength > 1.5);
-			bool isLight = (normalLength > 2.5); 
-			// ------------------------------
-			
-			vec3 rawNormal = aVertexNormal;
-			if (normalLength > 0.1) {
-				rawNormal = aVertexNormal / normalLength;
-			}
-			
-			vec3 transformedNormal = normalize((uNormalMatrix * vec4(rawNormal, 0.0)).xyz); 
-			
-			// Camera-facing normal correction
-			if (dot(transformedNormal, normalize(v_posf)) > 0.0) {
-				transformedNormal = -transformedNormal;
-			}
-			
-			// --- Clip-Space Depth Bias for Decals ---
-			// Applied to ALL decals (including non-light ones)
-			if (isDecal) {
-				gl_Position.z -= 0.00001 * gl_Position.w; 
-			}
-			
-			// lighting values!
-			float f1 = transformedNormal.y + 0.1; 
-			f1 = clamp(f1, 0.45, 1.0);
-			
-			// --- Stage Snap Color Filter ---
-			vec3 finalColor = aVertexColor.rgb;
-			bool isGlass = (aVertexColor.a < 0.95);
-			
-			if (!isGlass) {
-				// Non-light decals (factor 1.0) always get filtered.
-				// Light decals (factor applySnapFilter) glow when lights are on.
-				float factor = isLight ? applySnapFilter : 1.0;
-				
-				vec3 snapFactor = vec3(` + snap[0] + `, ` + snap[1] + `, ` + snap[2] + `);
-				finalColor = clamp(finalColor + finalColor * (snapFactor * factor), 0.0, 1.0);
-			}
-			
-			vColor = vec4(finalColor * f1, aVertexColor.a); 
-		}`;
-	fsSource[5] = fsSource[0];
-
 	var shaderProgram = [];
-	for (var i = 0; i < 6; i++) { // Modified from 5 to 6 to handle Program 5
+	for (var i = 0; i < 5; i++) {
 		programInfo[i] = null;
 		shaderProgram[i] = initShaderProgram(gl, vsSource[i], fsSource[i]);
 	}
@@ -2447,20 +1650,6 @@ function setworld(snap, fogc, ldx, ldy, ldz, fogdist) {
 			projectionMatrix: gl.getUniformLocation(shaderProgram[4], 'uProjectionMatrix'),
 			modelViewMatrix: gl.getUniformLocation(shaderProgram[4], 'uModelViewMatrix'),
 			uSampler: gl.getUniformLocation(shaderProgram[4], 'uSampler'),
-		}
-	};
-	programInfo[5] = { // Configured Program 5 Attributes & Uniforms
-		program: shaderProgram[5],
-		attribLocations: {
-			vertexPosition: gl.getAttribLocation(shaderProgram[5], 'aVertexPosition'),
-			vertexColor: gl.getAttribLocation(shaderProgram[5], 'aVertexColor'),
-			vertexNormal: gl.getAttribLocation(shaderProgram[5], 'aVertexNormal'),
-		},
-		uniformLocations: {
-			projectionMatrix: gl.getUniformLocation(shaderProgram[5], 'uProjectionMatrix'),
-			modelViewMatrix: gl.getUniformLocation(shaderProgram[5], 'uModelViewMatrix'),
-			normalMatrix: gl.getUniformLocation(shaderProgram[5], 'uNormalMatrix'),
-			applySnapFilter: gl.getUniformLocation(shaderProgram[5], 'applySnapFilter'), // --- Added here ---
 		}
 	};
 }
@@ -2809,26 +1998,8 @@ function loaddata() {
 			loadparticle("data/3D/fntext.prt", fntext);
 			loadparticle("data/3D/bg.prt", bgst);
 			for (var i = 0; i < 19; i++) {
-				if ((i == 0) || (i == 14) || (i == 16) || (i == 17)) {
-					loadOldRad("data/3D/car" + i + ".rad", carobj[i]);
-				} else {
-					loadrad3D("data/3D/car" + i + ".r3d", carobj[i]);
-				}
+				loadrad3D("data/3D/car" + i + ".r3d", carobj[i]);
 				loadrad3D("data/3D/s" + i + ".r3d", shad[i]);
-			}
-						// Special handling for legacy .rad models (they don't auto-increment dataload)
-			for (var i = 0; i < 19; i++) {
-				if (i === 0) {
-					// Simulate the normal car loading progress for the legacy model
-					(function(idx) {
-						var checkLoaded = setInterval(function() {
-							if (carobj[idx].loaded >= 1) {
-								dataload += 31;  // same as normal cars
-								clearInterval(checkLoaded);
-							}
-						}, 100);
-					})(i);
-				}
 			}
 			for (var i = 0; i < 19; i++) {
 				cartexture[i] = new Image();
@@ -2855,8 +2026,7 @@ function loaddata() {
 			var defb = ["road", "froad", "twister2", "twister1", "turn", "offroad", "bumproad", "offturn", "nroad", "nturn", "roblend", "noblend", "rnblend", "roadend", "offroadend", "hpground", "ramp30", "cramp35", "dramp15", "dhilo15", "slide10", "takeoff", "sramp22", "offbump", "offramp", "sofframp", "halfpipe", "spikes", "rail", "thewall", "checkpoint", "fixpoint", "offcheckpoint", "sideoff", "bsideoff", "uprise", "riseroad", "sroad", "soffroad", "tside", "launchpad", "takeoffb", "speedramp", "offhill", "slider", "uphill", "roll1", "roll2", "roll3", "roll4", "roll5", "roll6", "opile1", "opile2", "aircheckpoint", "tree1", "tree2", "tree3", "tree4", "tree5", "tree6", "tree7", "tree8", "cac1", "cac2", "cac3"];
 			for (var i = 0; i < 66; i++) {
 				if (i != 40) {
-					//drawrad3D("data/3D/" + defb[i] + ".r3d", build[i]);
-					loadOldRad("data/3D/" + defb[i] + ".rad", build[i]);
+					loadrad3D("data/3D/" + defb[i] + ".r3d", build[i]);
 				}
 			}
 			loadrad3D("data/3D/sprite.r3d", sprite);
@@ -2994,13 +2164,7 @@ function loaddata() {
 			skydom.loaded++;
 		}
 		for (var i = 0; i < 19; i++) {
-			if (i === 0) {
-				// Legacy car - simpler check
-				if (carobj[i].loaded >= 1 && !carobj[i].counted) {
-					dataload += 31;
-					carobj[i].counted = true;
-				}
-			} else if ((carobj[i].loaded) && (carobj[i].loaded == (carobj[i].nt + 1))) {
+			if ((carobj[i].loaded) && (carobj[i].loaded == (carobj[i].nt + 1))) {
 				dataload += 31;
 				carobj[i].loaded++;
 			}
@@ -3152,7 +2316,6 @@ function loadstage() {
 				lvz = 0;
 				var bounds = [0, 0, 0, 0];
 				var bounded = false;
-				stageLightsOn = false;
 				hastip = 0;
 				for (var i = 0; i < readlines.length; i++) {
 					var line = readlines[i].trim();
@@ -3213,9 +2376,6 @@ function loadstage() {
 							tip[hastip] = tip[hastip].replace(";", ",");
 							hastip++;
 						}
-					}
-					if (strtsWith(line, "lightson()")) {
-						stageLightsOn = true;
 					}
 					if (strtsWith(line, "lightswingX")) {
 						var an = getIntValue("lightswingX", line, 0);
@@ -4085,17 +3245,17 @@ var updateframe = false;
 function gameworks() {
 	
 	if (dynamicFOV) {
-		var fieldOfView = (((FOV + speed[0] / 1.2) * Math.PI) / 180);
+		var fieldOfView = (((FOV + speed[0] / 1.4) * Math.PI) / 180);
 		speedDifference = Math.abs(speed[0] - oldSpeed);
 		if (speed[0] > oldSpeed) {
 			//console.log("Accelerated by " + speedDifference + "!");
 			oldSpeed = (speed[0] + oldSpeed) * 0.51
-			var fieldOfView = (((FOV + oldSpeed / 1.2) * Math.PI) / 180);
+			var fieldOfView = (((FOV + oldSpeed / 1.4) * Math.PI) / 180);
 		}
 		if (speed[0] < oldSpeed) {
 			//console.log("Decelerated by " + speedDifference + "!");
 			oldSpeed = (speed[0] + oldSpeed) * 0.49;
-			var fieldOfView = (((FOV + oldSpeed / 1.2) * Math.PI) / 180);
+			var fieldOfView = (((FOV + oldSpeed / 1.4) * Math.PI) / 180);
 		}
 	} else {
 		var fieldOfView = ((FOV * Math.PI) / 180);
@@ -4439,68 +3599,6 @@ function gameworks() {
 		camx = (car[cim].x - (80 * msin(kcxz)));
 		camy = (car[cim].y + 25);
 		camz = (car[cim].z + (80 * mcos(kcxz)));
-	}
-	
-	if (camode == 5) {
-		car[0].y = 100;
-		gravity = 0;
-
-		//carzy = car[0].zy;
-							//while (carzy > 360) {
-								//carzy -= 360;
-							//}
-							//while (carzy < 360) {
-								//carzy += 360;
-							//}
-							
-							//console.log(pzyr + "," + pxyr);
-		campzy = pzy[0];
-		while (campzy > 270) {
-			campzy -= 360;
-		}
-			camzy = (10 + rel2); //getthecamera
-			campzy = 25;
-			//camxz
-			//console.log(pzy[0]);
-		var bado = (2 + (Math.abs(bcxz) / 4));
-		if (bado > 20) {
-			bado = 20;
-		}
-		bado *= m;
-		if (lookback != 0) {
-			if ((!lbR) && (lbL)) {
-					bcxz -= 6;
-				
-			}
-			if ((lbR) && (!lbL)) {
-					bcxz += 6;
-			}
-		}
-		if ((lbR) && (lbL)) {
-			lbR = false;
-			lbL = false;
-			console.log("reset!");
-			bcxz = 0;
-		}
-			
-		var kcxz = (cxz[cim] - 180 + bcxz);
-		camxz = kcxz;
-		camx = (car[cim].x - (80 * msin(kcxz)));
-		camy = (car[cim].y + 25 + rel1);
-		camz = (car[cim].z + (80 * mcos(kcxz)));
-		
-		if (u[0].up) {
-			rel1+=1;
-		}
-		if (u[0].down) {
-			rel1-=1;
-		}
-		if (u[0].left) {
-			rel2-=1;
-		}
-		if (u[0].right) {
-			rel2+=1;
-		}
 	}
 		
 	skydom.x = camx;
@@ -5310,7 +4408,7 @@ class CarDefine {
 		}
 	}
 }
-var carDefinition = new CarDefine();
+var cd = new CarDefine();
 class CheckPoints {
 	x = [];
 	y = [];
@@ -5354,7 +4452,7 @@ var secar = 0;
 function checkstat() {
 	if (!cp.haltall) {
 		for (var i = 0; i < ncars; i++) {
-			cp.magperc[i] = (hitmag[i] / carDefinition.maxmag[car[i].typ]);
+			cp.magperc[i] = (hitmag[i] / cd.maxmag[car[i].typ]);
 			if (cp.magperc[i] > 1) {
 				cp.magperc[i] = 1;
 			}
@@ -5755,7 +4853,7 @@ function inishcontrol() {
 		attack[c] = 0;
 		acr[c] = 0;
 		afta[c] = false;
-		window.trfix[c] = 0;
+		trfix[c] = 0;
 		acuracy[c] = 0;
 		upwait[c] = 0;
 		forget[c] = false;
@@ -6160,12 +5258,12 @@ function control() {
 					if (cp.stage == 9 || cp.stage == 10 || cp.stage == 14) {
 						usebounce[c] = false;
 					}
-					if (Math.random() > (hitmag[c] / carDefinition.maxmag[cn])) {
+					if (Math.random() > (hitmag[c] / cd.maxmag[cn])) {
 						perfection[c] = false;
 					} else {
 						perfection[c] = true;
 					}
-					if ((100 * hitmag[c] / carDefinition.maxmag[cn]) > 60) {
+					if ((100 * hitmag[c] / cd.maxmag[cn]) > 60) {
 						perfection[c] = true;
 					}
 					if ((cp.stage == 3) && (cn == 12)) {
@@ -6573,7 +5671,7 @@ function control() {
 						if (cp.stage == 16) {
 							trunfix = 100;
 						}
-						if ((100 * hitmag[c] / carDefinition.maxmag[cn]) > trunfix) {
+						if ((100 * hitmag[c] / cd.maxmag[cn]) > trunfix) {
 							trfix[c] = 1;
 						}
 						if (!norunfix) {
@@ -6581,8 +5679,8 @@ function control() {
 							if (cp.stage == 9) {
 								runfix = 70;
 							}
-							if ((100 * hitmag[c] / carDefinition.maxmag[cn]) > runfix) {
-								trfix[c] = 2; //do not conditional to always look for fix
+							if ((100 * hitmag[c] / cd.maxmag[cn]) > runfix) {
+								trfix[c] = 2;
 							}
 						}
 					} else {
@@ -6786,7 +5884,7 @@ function control() {
 							if (trfix[c] == 2) {
 								fpnt[0] = 65;
 							}
-							if ((100 * hitmag[c] / carDefinition.maxmag[cn]) < 10) {
+							if ((100 * hitmag[c] / cd.maxmag[cn]) < 10) {
 								trfix[c] = 0;
 							}
 							if (trfix[c] == 3) {
@@ -7284,7 +6382,7 @@ function control() {
 								u[c].right = true;
 								lastl[c] = false;
 							}
-							if ((Math.abs(crxz - pan[c]) > 50) && (speed[c] > carDefinition.swits[cn][0]) && (turntyp[c] != 0)) {
+							if ((Math.abs(crxz - pan[c]) > 50) && (speed[c] > cd.swits[cn][0]) && (turntyp[c] != 0)) {
 								if (turntyp[c] == 1) {
 									u[c].down = true;
 								}
@@ -7305,7 +6403,7 @@ function control() {
 								u[c].left = true;
 								lastl[c] = true;
 							}
-							if ((Math.abs(crxz - pan[c]) < 310) && (speed[c] > carDefinition.swits[cn][0]) && (turntyp[c] != 0)) {
+							if ((Math.abs(crxz - pan[c]) < 310) && (speed[c] > cd.swits[cn][0]) && (turntyp[c] != 0)) {
 								if (turntyp[c] == 1) {
 									u[c].down = true;
 								}
@@ -7781,7 +6879,7 @@ function inishmad() {
 			scx[c][i] = 0;
 			scz[c][i] = 0;
 		}
-		forca[c] = (((Math.sqrt((car[c].keyz[0] * car[c].keyz[0]) + (car[c].keyx[0] * car[c].keyx[0])) + Math.sqrt((car[c].keyz[1] * car[c].keyz[1]) + (car[c].keyx[1] * car[c].keyx[1])) + Math.sqrt((car[c].keyz[2] * car[c].keyz[2]) + (car[c].keyx[2] * car[c].keyx[2])) + Math.sqrt((car[c].keyz[3] * car[c].keyz[3]) + (car[c].keyx[3] * car[c].keyx[3]))) / 1000) * (carDefinition.bounce[car[c].typ] - 0.3));
+		forca[c] = (((Math.sqrt((car[c].keyz[0] * car[c].keyz[0]) + (car[c].keyx[0] * car[c].keyx[0])) + Math.sqrt((car[c].keyz[1] * car[c].keyz[1]) + (car[c].keyx[1] * car[c].keyx[1])) + Math.sqrt((car[c].keyz[2] * car[c].keyz[2]) + (car[c].keyx[2] * car[c].keyx[2])) + Math.sqrt((car[c].keyz[3] * car[c].keyz[3]) + (car[c].keyx[3] * car[c].keyx[3]))) / 1000) * (cd.bounce[car[c].typ] - 0.3));
 		carIsGrounded[c] = true;
 		wtouch[c] = true;
 		cntouch[c] = 0;
@@ -7922,7 +7020,7 @@ function drive() {
 			}
 		}
 		if (capsized[c]) {
-			keyy = (carDefinition.flipy[cn] + squash[c]);
+			keyy = (cd.flipy[cn] + squash[c]);
 		}
 		u[c].zyinv = zyinv;
 		var xtrim = 0,
@@ -8038,17 +7136,17 @@ function drive() {
 									if (ucomp[c] > 10) {
 										ucomp[c] = 10;
 									}
-									ucomp[c] *= carDefinition.airs[cn];
+									ucomp[c] *= cd.airs[cn];
 								}
 								if (ucomp[c] < 20) {
-									ucomp[c] += (0.5 * carDefinition.airs[cn]);
+									ucomp[c] += (0.5 * cd.airs[cn]);
 								}
-								xtrim = (-carDefinition.airc[cn] * msin(car[c].xz) * cov);
-								ztrim = (carDefinition.airc[cn] * mcos(car[c].xz) * cov);
+								xtrim = (-cd.airc[cn] * msin(car[c].xz) * cov);
+								ztrim = (cd.airc[cn] * mcos(car[c].xz) * cov);
 							} else {
 								if (ucomp[c] != 0) {
 									if (ucomp[c] > -2) {
-										ucomp[c] -= (0.5 * carDefinition.airs[cn]);
+										ucomp[c] -= (0.5 * cd.airs[cn]);
 									}
 								}
 							}
@@ -8063,16 +7161,16 @@ function drive() {
 									if (dcomp[c] > 10) {
 										dcomp[c] = 10;
 									}
-									dcomp[c] *= carDefinition.airs[cn];
+									dcomp[c] *= cd.airs[cn];
 								}
 								if (dcomp[c] < 20) {
-									dcomp[c] += (0.5 * carDefinition.airs[cn]);
+									dcomp[c] += (0.5 * cd.airs[cn]);
 								}
-								ytrim = carDefinition.airc[cn];
+								ytrim = cd.airc[cn];
 							} else {
 								if (dcomp[c] != 0) {
 									if (ucomp[c] > -2) {
-										dcomp[c] -= (0.5 * carDefinition.airs[cn]);
+										dcomp[c] -= (0.5 * cd.airs[cn]);
 									}
 								}
 							}
@@ -8083,13 +7181,13 @@ function drive() {
 									lcomp[c] = 5;
 								}
 								if (lcomp[c] < 20) {
-									lcomp[c] += (2 * carDefinition.airs[cn]);
+									lcomp[c] += (2 * cd.airs[cn]);
 								}
-								xtrim = (carDefinition.airc[cn] * mcos(car[c].xz) * mlt);
-								ztrim = (carDefinition.airc[cn] * msin(car[c].xz) * mlt);
+								xtrim = (cd.airc[cn] * mcos(car[c].xz) * mlt);
+								ztrim = (cd.airc[cn] * msin(car[c].xz) * mlt);
 							} else {
 								if (lcomp[c] > 0) {
-									lcomp[c] -= (2 * carDefinition.airs[cn]);
+									lcomp[c] -= (2 * cd.airs[cn]);
 								}
 							}
 						}
@@ -8099,13 +7197,13 @@ function drive() {
 									rcomp[c] = 5;
 								}
 								if (rcomp[c] < 20) {
-									rcomp[c] += (2 * carDefinition.airs[cn]);
+									rcomp[c] += (2 * cd.airs[cn]);
 								}
-								xtrim = (-carDefinition.airc[cn] * mcos(car[c].xz) * mlt);
-								ztrim = (-carDefinition.airc[cn] * msin(car[c].xz) * mlt);
+								xtrim = (-cd.airc[cn] * mcos(car[c].xz) * mlt);
+								ztrim = (-cd.airc[cn] * msin(car[c].xz) * mlt);
 							} else {
 								if (rcomp[c] > 0) {
-									rcomp[c] -= (2 * carDefinition.airs[cn]);
+									rcomp[c] -= (2 * cd.airs[cn]);
 								}
 							}
 							pzy[c] -= ((dcomp[c] - ucomp[c]) * mcos(pxy[c]) * m);
@@ -8162,10 +7260,10 @@ function drive() {
 							if ((u[c].onlyArrowDown) && (u[c].onlyArrowUp)) {
 								ucomp[c] = 0;
 								dcomp[c] = 0;
-								speed[c] += (carDefinition.handb[cn] * m);
+								speed[c] += (cd.handb[cn] * m);
 							}
 							if (u[c].handb) {
-								speed[c] -= (carDefinition.handb[cn] * m);
+								speed[c] -= (cd.handb[cn] * m);
 							}
 							if (u[c].onlyArrowLeft) {
 								rcomp[c] = 0
@@ -8187,7 +7285,7 @@ function drive() {
 								//dcomp[c] = 10;
 							}
 							if ((u[c].down) && (u[c].up)) {
-								//speed[c] += (carDefinition.handb[cn] * m);
+								//speed[c] += (cd.handb[cn] * m);
 							}
 							if (u[c].onlyWASDLeft) {
 								capsized[c] = false;
@@ -8228,44 +7326,44 @@ function drive() {
 				}
 				if (u[c].down) {
 					if (speed[c] > 0) {
-						speed[c] -= ((carDefinition.handb[cn] / 2) * m);
+						speed[c] -= ((cd.handb[cn] / 2) * m);
 					} else {
 						var sw = 0;
 						for (var i = 0; i < 2; i++) {
-							if (speed[c] <=  - ((carDefinition.swits[cn][i] / 2) + (upower * carDefinition.swits[cn][i] / 196))) {
+							if (speed[c] <=  - ((cd.swits[cn][i] / 2) + (upower * cd.swits[cn][i] / 196))) {
 								sw++;
 							}
 						}
 						if (sw != 2) {
-							speed[c] -= (((carDefinition.acelf[cn][sw] / 2) + (upower * carDefinition.acelf[cn][sw] / 196)) * m);
+							speed[c] -= (((cd.acelf[cn][sw] / 2) + (upower * cd.acelf[cn][sw] / 196)) * m);
 						} else {
-							speed[c] =  - (((carDefinition.swits[cn][1] / 2) + (upower * carDefinition.swits[cn][1] / 196)) * m);
+							speed[c] =  - (((cd.swits[cn][1] / 2) + (upower * cd.swits[cn][1] / 196)) * m);
 						}
 					}
 				}
 				if (u[c].up) {
 					if (speed[c] < 0) {
-						speed[c] += (carDefinition.handb[cn] * m);
+						speed[c] += (cd.handb[cn] * m);
 					} else {
 						var sw = 0;
 						for (var i = 0; i < 3; i++) {
-							if (speed[c] >= ((carDefinition.swits[cn][i] / 2) + (upower * carDefinition.swits[cn][i] / 196))) {
+							if (speed[c] >= ((cd.swits[cn][i] / 2) + (upower * cd.swits[cn][i] / 196))) {
 								sw++;
 							}
 						}
 						if (sw != 3) {
-							speed[c] += (((carDefinition.acelf[cn][sw] / 2) + (upower * carDefinition.acelf[cn][sw] / 196)) * m);
+							speed[c] += (((cd.acelf[cn][sw] / 2) + (upower * cd.acelf[cn][sw] / 196)) * m);
 						} else {
-							speed[c] = ((carDefinition.swits[cn][2] / 2) + (upower * carDefinition.swits[cn][2] / 196));
+							speed[c] = ((cd.swits[cn][2] / 2) + (upower * cd.swits[cn][2] / 196));
 						}
 					}
 				}
 				if (u[c].handb) {
-					if (Math.abs(speed[c]) > carDefinition.handb[cn]) {
+					if (Math.abs(speed[c]) > cd.handb[cn]) {
 						if (speed[c] < 0) {
-							speed[c] += (carDefinition.handb[cn] * m);
+							speed[c] += (cd.handb[cn] * m);
 						} else {
-							speed[c] -= (carDefinition.handb[cn] * m);
+							speed[c] -= (cd.handb[cn] * m);
 						}
 					}
 				}
@@ -8278,60 +7376,60 @@ function drive() {
 						if (u[c].left) {
 							if (!pl[c]) {
 								if (lcomp[c] == 0) {
-									lcomp[c] = (5 * carDefinition.airs[cn]);
+									lcomp[c] = (5 * cd.airs[cn]);
 								}
 								if (lcomp[c] < 20) {
-									lcomp[c] += (2 * carDefinition.airs[cn]);
+									lcomp[c] += (2 * cd.airs[cn]);
 								}
 							}
 						} else {
 							if (lcomp[c] > 0) {
-								lcomp[c] -= (2 * carDefinition.airs[cn]);
+								lcomp[c] -= (2 * cd.airs[cn]);
 							}
 							pl[c] = false;
 						}
 						if (u[c].right) {
 							if (!pr[c]) {
 								if (rcomp[c] == 0) {
-									rcomp[c] = (5 * carDefinition.airs[cn]);
+									rcomp[c] = (5 * cd.airs[cn]);
 								}
 								if (rcomp[c] < 20) {
-									rcomp[c] += (2 * carDefinition.airs[cn]);
+									rcomp[c] += (2 * cd.airs[cn]);
 								}
 							}
 						} else {
 							if (rcomp[c] > 0) {
-								rcomp[c] -= (2 * carDefinition.airs[cn]);
+								rcomp[c] -= (2 * cd.airs[cn]);
 							}
 							pr[c] = false;
 						}
 						if (u[c].up) {
 							if (!pu[c]) {
 								if (ucomp[c] == 0) {
-									ucomp[c] = (5 * carDefinition.airs[cn]);
+									ucomp[c] = (5 * cd.airs[cn]);
 								}
 								if (ucomp[c] < 20) {
-									ucomp[c] += (2 * carDefinition.airs[cn]);
+									ucomp[c] += (2 * cd.airs[cn]);
 								}
 							}
 						} else {
 							if (ucomp[c] > 0) {
-								ucomp[c] -= (2 * carDefinition.airs[cn]);
+								ucomp[c] -= (2 * cd.airs[cn]);
 							}
 							pu[c] = false;
 						}
 						if (u[c].down) {
 							if (!pd[c]) {
 								if (dcomp[c] == 0) {
-									dcomp[c] = (5 * carDefinition.airs[cn]);
+									dcomp[c] = (5 * cd.airs[cn]);
 								}
 								if (dcomp[c] < 20) {
-									dcomp[c] += (2 * carDefinition.airs[cn]);
+									dcomp[c] += (2 * cd.airs[cn]);
 								}
 							}
 						} else {
 							if (dcomp[c] > 0) {
-								dcomp[c] -= (2 * carDefinition.airs[cn]);
+								dcomp[c] -= (2 * cd.airs[cn]);
 							}
 							pd[c] = false;
 						}
@@ -8346,7 +7444,7 @@ function drive() {
 				}
 			}
 		}
-		var wrots = (200 * speed[c] / (154 * carDefinition.simag[cn]));
+		var wrots = (200 * speed[c] / (154 * cd.simag[cn]));
 		car[c].wzy -= (wrots * m);
 		if (car[c].wzy < -360) {
 			car[c].wzy += 360;
@@ -8355,13 +7453,13 @@ function drive() {
 			car[c].wzy -= 360;
 		}
 		if (u[c].left) {
-			car[c].wxz -= (carDefinition.turn[cn] * m);
+			car[c].wxz -= (cd.turn[cn] * m);
 			if (car[c].wxz < -36) {
 				car[c].wxz = -36;
 			}
 		}
 		if (u[c].right) {
-			car[c].wxz += (carDefinition.turn[cn] * m);
+			car[c].wxz += (cd.turn[cn] * m);
 			if (car[c].wxz > 36) {
 				car[c].wxz = 36;
 			}
@@ -8378,14 +7476,14 @@ function drive() {
 					car[c].wxz += m;
 				}
 			} else {
-				if (Math.abs(car[c].wxz) < (carDefinition.turn[cn] * 2 * m)) {
+				if (Math.abs(car[c].wxz) < (cd.turn[cn] * 2 * m)) {
 					car[c].wxz = 0;
 				}
 				if (car[c].wxz > 0) {
-					car[c].wxz -= (carDefinition.turn[cn] * 2 * m);
+					car[c].wxz -= (cd.turn[cn] * 2 * m);
 				}
 				if (car[c].wxz < 0) {
-					car[c].wxz += (carDefinition.turn[cn] * 2 * m);
+					car[c].wxz += (cd.turn[cn] * 2 * m);
 				}
 			}
 		}
@@ -8500,12 +7598,12 @@ function drive() {
 			}
 		}
 		if (carIsGrounded[c]) {
-			var ugrip = carDefinition.grip[cn];
+			var ugrip = cd.grip[cn];
 			ugrip -= (((Math.abs(txz[c] - car[c].xz) * speed[c]) / 250));
 			if (u[c].handb) {
 				ugrip -= (Math.abs(txz[c] - car[c].xz) * 4);
 			}
-			if (ugrip < carDefinition.grip[cn]) {
+			if (ugrip < cd.grip[cn]) {
 				if (skid[c] != 2) {
 					skid[c] = 1;
 				}
@@ -8529,7 +7627,7 @@ function drive() {
 					motorx = 0;
 					motorz = 0;
 					motory = 0;
-					ugrip = (carDefinition.grip[cn] / 5);
+					ugrip = (cd.grip[cn] / 5);
 					if (speed[c] > 0) {
 						speed[c] -= (0.2 * m);
 					} else {
@@ -8585,7 +7683,7 @@ function drive() {
 					scy[c][i] = motory;
 				}
 				if (frgm >= m) {
-					if (ugrip < carDefinition.grip[cn]) {
+					if (ugrip < cd.grip[cn]) {
 						if (txz[c] != car[c].xz) {
 							dcnt[c]++;
 						} else {
@@ -8593,13 +7691,13 @@ function drive() {
 								dcnt[c] = 0;
 							}
 						}
-						if ((dcnt[c] > (40 * ugrip / carDefinition.grip[cn])) || (capsized[c])) {
+						if ((dcnt[c] > (40 * ugrip / cd.grip[cn])) || (capsized[c])) {
 							var mag = 1;
 							if (tskd != 0) {
 								mag = 1.2;
 							}
 							if (Math.random() > 0.65) {
-								dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (mag * carDefinition.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
+								dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (mag * cd.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
 								if ((c == 0) && (!capsized[c])) { //capsized noskid
 									skidsnd(tskd, ontsprk, Math.sqrt((scx[c][i] * scx[c][i]) + (scz[c][i] * scz[c][i])));
 								}
@@ -8607,12 +7705,12 @@ function drive() {
 						} else {
 							if (tskd == 1) {
 								if (Math.random() > 0.8) {
-									dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (1.1 * carDefinition.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
+									dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (1.1 * cd.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
 								}
 							}
 							if (tskd == 2) {
 								if (Math.random() > 0.6) {
-									dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (1.15 * carDefinition.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
+									dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (1.15 * cd.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
 								}
 							}
 						}
@@ -8682,7 +7780,7 @@ function drive() {
 						} else {
 							mag += 1.2;
 						}
-						dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (mag * carDefinition.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
+						dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (mag * cd.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
 					}
 				}
 				ky[i] = 0;
@@ -8691,7 +7789,7 @@ function drive() {
 				if (bmac > 0.4) {
 					bmac = 0.4;
 				}
-				bmac += carDefinition.bounce[cn];
+				bmac += cd.bounce[cn];
 				if (bmac < 1.1) {
 					bmac = 1.1;
 				}
@@ -8709,8 +7807,8 @@ function drive() {
 				onorm[Math.floor(i * 0.5)] = 1;
 			}
 		}
-		var zboundr = (Math.abs(carDefinition.boundr[cn] * car[c].mat[10]) + Math.abs(2 * car[c].mat[8]));
-		var xboundr = (Math.abs(carDefinition.boundr[cn] * car[c].mat[8]) + Math.abs(2 * car[c].mat[10]));
+		var zboundr = (Math.abs(cd.boundr[cn] * car[c].mat[10]) + Math.abs(2 * car[c].mat[8]));
+		var xboundr = (Math.abs(cd.boundr[cn] * car[c].mat[8]) + Math.abs(2 * car[c].mat[10]));
 		var ntron = 0;
 		for (var o = 0; o < nb; o++) {
 			var ntroff = 0;
@@ -8882,7 +7980,7 @@ function drive() {
 												if (wastouch) {
 													bmac = 0;
 												}
-												bmac += (carDefinition.bounce[cn] - 0.2);
+												bmac += (cd.bounce[cn] - 0.2);
 												if (bmac < 1.1) {
 													bmac = 1.1;
 												}
@@ -8923,7 +8021,7 @@ function drive() {
 												if (wastouch) {
 													bmac = 0;
 												}
-												bmac += (carDefinition.bounce[cn] - 0.2);
+												bmac += (cd.bounce[cn] - 0.2);
 												if (bmac < 1.1) {
 													bmac = 1.1;
 												}
@@ -8992,7 +8090,7 @@ function drive() {
 												if (wastouch) {
 													bmac = 0;
 												}
-												bmac += (carDefinition.bounce[cn] - 0.2);
+												bmac += (cd.bounce[cn] - 0.2);
 												if (bmac < 1.1) {
 													bmac = 1.1;
 												}
@@ -9033,7 +8131,7 @@ function drive() {
 												if (wastouch) {
 													bmac = 0;
 												}
-												bmac += (carDefinition.bounce[cn] - 0.2);
+												bmac += (cd.bounce[cn] - 0.2);
 												if (bmac < 1.1) {
 													bmac = 1.1;
 												}
@@ -9097,7 +8195,7 @@ function drive() {
 														} else {
 															mag += 1.2;
 														}
-														dustup(tskd, c, k, kx[k], ky[k], kz[k], scx[c][k], scz[c][k], (mag * carDefinition.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
+														dustup(tskd, c, k, kx[k], ky[k], kz[k], scx[c][k], scz[c][k], (mag * cd.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
 													}
 												}
 												ky[k] = coly;
@@ -9113,7 +8211,7 @@ function drive() {
 												if (bmac > 0.4) {
 													bmac = 0.4;
 												}
-												bmac += carDefinition.bounce[cn];
+												bmac += cd.bounce[cn];
 												if (bmac < 1.1) {
 													bmac = 1.1;
 												}
@@ -9168,7 +8266,7 @@ function drive() {
 													if (bmac > 0.4) {
 														bmac = 0.4;
 													}
-													bmac += carDefinition.bounce[cn];
+													bmac += cd.bounce[cn];
 													if (bmac < 1.1) {
 														bmac = 1.1;
 													}
@@ -9234,7 +8332,7 @@ function drive() {
 												if (!wastouch) {
 													if (tskd != 0) {
 														var mag = 1.4;
-														dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (mag * carDefinition.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
+														dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (mag * cd.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
 													}
 												}
 												onorm[Math.floor(k * 0.5)] = normy;
@@ -9328,7 +8426,7 @@ function drive() {
 				if (wastouch) {
 					bmac = 0;
 				}
-				bmac += (carDefinition.bounce[cn] - 0.2);
+				bmac += (cd.bounce[cn] - 0.2);
 				if (bmac < 1.1) {
 					bmac = 1.1;
 				}
@@ -9366,7 +8464,7 @@ function drive() {
 				if (wastouch) {
 					bmac = 0;
 				}
-				bmac += (carDefinition.bounce[cn] - 0.2);
+				bmac += (cd.bounce[cn] - 0.2);
 				if (bmac < 1.1) {
 					bmac = 1.1;
 				}
@@ -9404,7 +8502,7 @@ function drive() {
 				if (wastouch) {
 					bmac = 0;
 				}
-				bmac += (carDefinition.bounce[cn] - 0.2);
+				bmac += (cd.bounce[cn] - 0.2);
 				if (bmac < 1.1) {
 					bmac = 1.1;
 				}
@@ -9442,7 +8540,7 @@ function drive() {
 				if (wastouch) {
 					bmac = 0;
 				}
-				bmac += (carDefinition.bounce[cn] - 0.2);
+				bmac += (cd.bounce[cn] - 0.2);
 				if (bmac < 1.1) {
 					bmac = 1.1;
 				}
@@ -9638,18 +8736,18 @@ function drive() {
 			}
 		}
 		if ((wtouch[c]) && (!capsized[c])) {
-			var mtilt = ((speed[c] / carDefinition.swits[cn][2]) * 14 * (carDefinition.bounce[cn] - 0.4));
+			var mtilt = ((speed[c] / cd.swits[cn][2]) * 14 * (cd.bounce[cn] - 0.4));
 			if ((u[c].left) && (tilt[c] < mtilt) && (tilt[c] >= 0)) {
 				tilt[c] += (0.4 * m);
 			} else {
 				if ((u[c].right) && (tilt[c] > -mtilt) && (tilt[c] <= 0)) {
 					tilt[c] -= (0.4 * m);
 				} else {
-					if (Math.abs(tilt[c]) > (3 * (carDefinition.bounce[cn] - 0.4))) {
+					if (Math.abs(tilt[c]) > (3 * (cd.bounce[cn] - 0.4))) {
 						if (tilt[c] > 0) {
-							tilt[c] -= (3 * (carDefinition.bounce[cn] - 0.3));
+							tilt[c] -= (3 * (cd.bounce[cn] - 0.3));
 						} else {
-							tilt[c] += (3 * (carDefinition.bounce[cn] - 0.3));
+							tilt[c] += (3 * (cd.bounce[cn] - 0.3));
 						}
 					} else {
 						tilt[c] = 0;
@@ -9667,16 +8765,16 @@ function drive() {
 		}
 		if (frgm >= m) {
 			if ((carIsGrounded[c]) && (tskd == 2)) {
-				car[c].zy += (((Math.random() * 5 * speed[c] / carDefinition.swits[cn][2]) - (2.5 * speed[c] / carDefinition.swits[cn][2])) * (carDefinition.bounce[cn] - 0.3));
-				car[c].xy += (((Math.random() * 5 * speed[c] / carDefinition.swits[cn][2]) - (2.5 * speed[c] / carDefinition.swits[cn][2])) * (carDefinition.bounce[cn] - 0.3));
+				car[c].zy += (((Math.random() * 5 * speed[c] / cd.swits[cn][2]) - (2.5 * speed[c] / cd.swits[cn][2])) * (cd.bounce[cn] - 0.3));
+				car[c].xy += (((Math.random() * 5 * speed[c] / cd.swits[cn][2]) - (2.5 * speed[c] / cd.swits[cn][2])) * (cd.bounce[cn] - 0.3));
 			}
 			if ((wtouch[c]) && (tskd == 1)) {
-				car[c].zy += (((Math.random() * 3.34 * speed[c] / carDefinition.swits[cn][2]) - (1.67 * speed[c] / carDefinition.swits[cn][2])) * (carDefinition.bounce[cn] - 0.3));
-				car[c].xy += (((Math.random() * 3.34 * speed[c] / carDefinition.swits[cn][2]) - (1.67 * speed[c] / carDefinition.swits[cn][2])) * (carDefinition.bounce[cn] - 0.3));
+				car[c].zy += (((Math.random() * 3.34 * speed[c] / cd.swits[cn][2]) - (1.67 * speed[c] / cd.swits[cn][2])) * (cd.bounce[cn] - 0.3));
+				car[c].xy += (((Math.random() * 3.34 * speed[c] / cd.swits[cn][2]) - (1.67 * speed[c] / cd.swits[cn][2])) * (cd.bounce[cn] - 0.3));
 			}
 		}
 		if (frgm >= m) {
-			if (hitmag[c] >= carDefinition.maxmag[cn]) {
+			if (hitmag[c] >= cd.maxmag[cn]) {
 				if (repcar[c].destat == 700) {
 					repcar[c].destat = 430;
 					if (lastcolido[c] != 0) {
@@ -10052,7 +9150,7 @@ function drive() {
 							capcnt[c]++;
 							if (capcnt[c] == capto) {
 								speed[c] = 0;
-								car[c].y += carDefinition.flipy[cn];
+								car[c].y += cd.flipy[cn];
 								pxy[c] += 180;
 								car[c].xy += 180;
 								capcnt[c] = 0;
@@ -10078,7 +9176,7 @@ function drive() {
 					}
 					if (xtpower[c] == 0) {
 						if (power[c] > 0) {
-							power[c] -= (power[c] * power[c] * power[c] * pfact / carDefinition.powerloss[cn]);
+							power[c] -= (power[c] * power[c] * power[c] * pfact / cd.powerloss[cn]);
 						} else {
 							power[c] = 0;
 						}
@@ -10148,14 +9246,14 @@ function colide(c, xc) {
 	for (var i = 0; i < 4; i++) {
 		kx[i] = (car[c].x + car[c].keyx[i]);
 		if (capsized[c]) {
-			ky[i] = (car[c].y + carDefinition.flipy[car[c].typ] + squash[c]);
+			ky[i] = (car[c].y + cd.flipy[car[c].typ] + squash[c]);
 		} else {
 			ky[i] = (car[c].y + car[c].grat);
 		}
 		kz[i] = (car[c].z + car[c].keyz[i]);
 		xkx[i] = (car[xc].x + car[xc].keyx[i]);
 		if (capsized[xc]) {
-			xky[i] = (car[xc].y + carDefinition.flipy[car[xc].typ] + squash[xc]);
+			xky[i] = (car[xc].y + cd.flipy[car[xc].typ] + squash[xc]);
 		} else {
 			xky[i] = (car[xc].y + car[xc].grat);
 		}
@@ -10169,14 +9267,14 @@ function colide(c, xc) {
 	rotate(xkx, xkz, car[xc].x, car[xc].z, car[xc].xz, 4);
 	if (rpy(car[c].x, car[xc].x, car[c].y, car[xc].y, car[c].z, car[xc].z) < (((carobj[car[c].typ].colrad * carobj[car[c].typ].colrad) + (carobj[car[xc].typ].colrad * carobj[car[xc].typ].colrad)) * 1.5)) {
 		if ((!caught[c][xc]) && (speed[c] != 0 || speed[xc] != 0)) {
-			if (Math.abs(power[c] * speed[c] * carDefinition.moment[car[c].typ]) != Math.abs(power[xc] * speed[xc] * carDefinition.moment[car[xc].typ])) {
-				if (Math.abs(power[c] * speed[c] * carDefinition.moment[car[c].typ]) > Math.abs(power[xc] * speed[xc] * carDefinition.moment[car[xc].typ])) {
+			if (Math.abs(power[c] * speed[c] * cd.moment[car[c].typ]) != Math.abs(power[xc] * speed[xc] * cd.moment[car[xc].typ])) {
+				if (Math.abs(power[c] * speed[c] * cd.moment[car[c].typ]) > Math.abs(power[xc] * speed[xc] * cd.moment[car[xc].typ])) {
 					dominate[c][xc] = true;
 				} else {
 					dominate[c][xc] = false;
 				}
 			} else {
-				if (carDefinition.moment[car[c].typ] > carDefinition.moment[car[xc].typ]) {
+				if (cd.moment[car[c].typ] > cd.moment[car[xc].typ]) {
 					dominate[c][xc] = true;
 				} else {
 					dominate[c][xc] = false;
@@ -10196,16 +9294,16 @@ function colide(c, xc) {
 		for (var i = 0; i < 4; i++) {
 			var gotcol = false;
 			for (var j = 0; j < 4; j++) {
-				if ((rpy(kx[i], xkx[j], ky[i], xky[j], kz[i], xkz[j]) < ((crad + arad) * (carDefinition.comprad[car[xc].typ] + carDefinition.comprad[car[c].typ])))) {
-					if (Math.abs(scx[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(scx[xc][j] * carDefinition.moment[car[xc].typ])) {
-						var tm = (scx[xc][j] * carDefinition.revpush[car[c].typ]);
+				if ((rpy(kx[i], xkx[j], ky[i], xky[j], kz[i], xkz[j]) < ((crad + arad) * (cd.comprad[car[xc].typ] + cd.comprad[car[c].typ])))) {
+					if (Math.abs(scx[c][i] * cd.moment[car[c].typ]) > Math.abs(scx[xc][j] * cd.moment[car[xc].typ])) {
+						var tm = (scx[xc][j] * cd.revpush[car[c].typ]);
 						if (tm > 30) {
 							tm = 30;
 						}
 						if (tm < -30) {
 							tm = -30;
 						}
-						var vctm = (scx[c][i] * carDefinition.push[car[c].typ]);
+						var vctm = (scx[c][i] * cd.push[car[c].typ]);
 						if (vctm > 30) {
 							vctm = 30;
 						}
@@ -10216,17 +9314,17 @@ function colide(c, xc) {
 						if (c == 0) {
 							colidim[xc] = true;
 						}
-						regn(0, j, vctm * carDefinition.moment[car[c].typ], xc);
+						regn(0, j, vctm * cd.moment[car[c].typ], xc);
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
 						scx[c][i] -= tm;
-						regn(0, i, -tm * carDefinition.moment[car[c].typ], c);
-						scy[c][i] += carDefinition.revlift[car[c].typ];
+						regn(0, i, -tm * cd.moment[car[c].typ], c);
+						scy[c][i] += cd.revlift[car[c].typ];
 						if (c == 0) {
 							colidim[xc] = true;
 						}
-						regn(2, j, (carDefinition.revlift[car[c].typ] * 7), xc);
+						regn(2, j, (cd.revlift[car[c].typ] * 7), xc);
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
@@ -10234,15 +9332,15 @@ function colide(c, xc) {
 							sprks(car[c].typ, ((kx[i] + xkx[j]) / 2), ((ky[i] + xky[j]) / 2), ((kz[i] + xkz[j]) / 2), ((scx[xc][j] + scx[c][i]) / 4), ((scy[xc][j] + scy[c][i]) / 4), ((scz[xc][j] + scz[c][i]) / 4), 2);
 						}
 					}
-					if (Math.abs(scz[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(scz[xc][j] * carDefinition.moment[car[xc].typ])) {
-						var tm = (scz[xc][j] * carDefinition.revpush[car[c].typ]);
+					if (Math.abs(scz[c][i] * cd.moment[car[c].typ]) > Math.abs(scz[xc][j] * cd.moment[car[xc].typ])) {
+						var tm = (scz[xc][j] * cd.revpush[car[c].typ]);
 						if (tm > 30) {
 							tm = 30;
 						}
 						if (tm < -30) {
 							tm = -30;
 						}
-						var vctm = (scz[c][i] * carDefinition.push[car[c].typ]);
+						var vctm = (scz[c][i] * cd.push[car[c].typ]);
 						if (vctm > 30) {
 							vctm = 30;
 						}
@@ -10253,17 +9351,17 @@ function colide(c, xc) {
 						if (c == 0) {
 							colidim[xc] = true;
 						}
-						regn(1, j, vctm * carDefinition.moment[car[c].typ], xc);
+						regn(1, j, vctm * cd.moment[car[c].typ], xc);
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
 						scz[c][i] -= tm;
-						regn(1, i, -tm * carDefinition.moment[car[c].typ], c);
-						scy[c][i] += carDefinition.revlift[car[c].typ];
+						regn(1, i, -tm * cd.moment[car[c].typ], c);
+						scy[c][i] += cd.revlift[car[c].typ];
 						if (c == 0) {
 							colidim[xc] = true;
 						}
-						regn(2, j, (carDefinition.revlift[car[c].typ] * 7), xc);
+						regn(2, j, (cd.revlift[car[c].typ] * 7), xc);
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
@@ -10277,7 +9375,7 @@ function colide(c, xc) {
 					if (xc == 0) {
 						lastcolido[c] = 70;
 					}
-					scy[xc][j] += carDefinition.lift[car[c].typ];
+					scy[xc][j] += cd.lift[car[c].typ];
 					gotcol = true;
 				}
 			}
@@ -10309,15 +9407,15 @@ function colide(c, xc) {
 							j = k;
 						}
 					}
-					if (Math.abs(scx[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(scx[xc][j] * carDefinition.moment[car[xc].typ])) {
-						var tm = (scx[xc][j] * carDefinition.revpush[car[c].typ]);
+					if (Math.abs(scx[c][i] * cd.moment[car[c].typ]) > Math.abs(scx[xc][j] * cd.moment[car[xc].typ])) {
+						var tm = (scx[xc][j] * cd.revpush[car[c].typ]);
 						if (tm > 30) {
 							tm = 30;
 						}
 						if (tm < -30) {
 							tm = -30;
 						}
-						var vctm = (scx[c][i] * carDefinition.push[car[c].typ]);
+						var vctm = (scx[c][i] * cd.push[car[c].typ]);
 						if (vctm > 30) {
 							vctm = 30;
 						}
@@ -10328,17 +9426,17 @@ function colide(c, xc) {
 						if (c == 0) {
 							colidim[xc] = true;
 						}
-						regn(0, j, vctm * carDefinition.moment[car[c].typ], xc);
+						regn(0, j, vctm * cd.moment[car[c].typ], xc);
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
 						scx[c][i] -= tm;
-						regn(0, i, -tm * carDefinition.moment[car[c].typ], c);
-						scy[c][i] += carDefinition.revlift[car[c].typ];
+						regn(0, i, -tm * cd.moment[car[c].typ], c);
+						scy[c][i] += cd.revlift[car[c].typ];
 						if (c == 0) {
 							colidim[xc] = true;
 						}
-						regn(2, j, (carDefinition.revlift[car[c].typ] * 7), xc);
+						regn(2, j, (cd.revlift[car[c].typ] * 7), xc);
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
@@ -10346,15 +9444,15 @@ function colide(c, xc) {
 							sprks(car[c].typ, ((kx[i] + xkx[j]) / 2), ((ky[i] + xky[j]) / 2), ((kz[i] + xkz[j]) / 2), ((scx[xc][j] + scx[c][i]) / 4), ((scy[xc][j] + scy[c][i]) / 4), ((scz[xc][j] + scz[c][i]) / 4), 2);
 						}
 					}
-					if (Math.abs(scz[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(scz[xc][j] * carDefinition.moment[car[xc].typ])) {
-						var tm = (scz[xc][j] * carDefinition.revpush[car[c].typ]);
+					if (Math.abs(scz[c][i] * cd.moment[car[c].typ]) > Math.abs(scz[xc][j] * cd.moment[car[xc].typ])) {
+						var tm = (scz[xc][j] * cd.revpush[car[c].typ]);
 						if (tm > 30) {
 							tm = 30;
 						}
 						if (tm < -30) {
 							tm = -30;
 						}
-						var vctm = (scz[c][i] * carDefinition.push[car[c].typ]);
+						var vctm = (scz[c][i] * cd.push[car[c].typ]);
 						if (vctm > 30) {
 							vctm = 30;
 						}
@@ -10365,17 +9463,17 @@ function colide(c, xc) {
 						if (c == 0) {
 							colidim[xc] = true;
 						}
-						regn(1, j, vctm * carDefinition.moment[car[c].typ], xc);
+						regn(1, j, vctm * cd.moment[car[c].typ], xc);
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
 						scz[c][i] -= tm;
-						regn(1, i, -tm * carDefinition.moment[car[c].typ], c);
-						scy[c][i] += carDefinition.revlift[car[c].typ];
+						regn(1, i, -tm * cd.moment[car[c].typ], c);
+						scy[c][i] += cd.revlift[car[c].typ];
 						if (c == 0) {
 							colidim[xc] = true;
 						}
-						regn(2, j, (carDefinition.revlift[car[c].typ] * 7), xc);
+						regn(2, j, (cd.revlift[car[c].typ] * 7), xc);
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
@@ -10389,7 +9487,7 @@ function colide(c, xc) {
 					if (xc == 0) {
 						lastcolido[c] = 70;
 					}
-					scy[xc][j] += carDefinition.lift[car[c].typ];
+					scy[xc][j] += cd.lift[car[c].typ];
 				}
 			}
 		}
@@ -10401,7 +9499,7 @@ for (var iterationNumber = 0; iterationNumber < ncars; iterationNumber++) { //se
 }
 function regn(nr, k, mag, c) {
 	if (fase == 7) {
-		mag *= carDefinition.dammult[car[c].typ];
+		mag *= cd.dammult[car[c].typ];
 	}
 	if (Math.abs(mag) > 10) {
 		if (fase == 7) {
@@ -10497,7 +9595,7 @@ function regn(nr, k, mag, c) {
 			for (var i = 0; i < rad.ni; i++) {
 				var tmag = 0;
 				var modpix = 0;
-				if ((nr < 3) && (pyo(car[c].keyx[k], rad.dvert[(i * 3)], car[c].keyz[k], rad.dvert[((i * 3) + 2)]) < carDefinition.clrad[car[c].typ])) {
+				if ((nr < 3) && (pyo(car[c].keyx[k], rad.dvert[(i * 3)], car[c].keyz[k], rad.dvert[((i * 3) + 2)]) < cd.clrad[car[c].typ])) {
 					tmag = ((mag / 30) * Math.random());
 					if (nr == 0) {
 						rad.dvert[((i * 3) + 2)] -= (tmag * msin(car[c].xz) * mcos(car[c].zy));
@@ -10523,7 +9621,7 @@ function regn(nr, k, mag, c) {
 					}
 					if (animateCrashes) modpix = 1;
 				}
-				if ((nr == 3) && (Math.abs(rad.dvert[((i * 3) + 1)] - carDefinition.flipy[car[c].typ] - squash[c]) < (carDefinition.msquash[c][car[c].typ] * 3) || rad.dvert[((i * 3) + 1)] > carDefinition.flipy[car[c].typ] + squash[c]) && (Math.abs(squash[c]) < carDefinition.msquash[car[c].typ])) {
+				if ((nr == 3) && (Math.abs(rad.dvert[((i * 3) + 1)] - cd.flipy[car[c].typ] - squash[c]) < (cd.msquash[c][car[c].typ] * 3) || rad.dvert[((i * 3) + 1)] > cd.flipy[car[c].typ] + squash[c]) && (Math.abs(squash[c]) < cd.msquash[car[c].typ])) {
 					tmag = ((mag / 15) * Math.random());
 					rad.dvert[((i * 3) + 1)] -= tmag;
 					tsq -= tmag;
@@ -10543,7 +9641,7 @@ function regn(nr, k, mag, c) {
 				if ((pixelread) && (modpix)) {
 					var pxc = Math.round(rad.tex[(rad.tri[((i * 3) + 2)] * 2)] * textureResolution);
 					var pyc = Math.round((1 - rad.tex[((rad.tri[((i * 3) + 2)] * 2) + 1)]) * textureResolution);
-					var cmag = (Math.abs(tmag) * 11 * carDefinition.dammult[car[c].typ] * carDefinition.colrdammult[car[c].typ]);
+					var cmag = (Math.abs(tmag) * 11 * cd.dammult[car[c].typ] * cd.colrdammult[car[c].typ]);
 					var npt = Math.round(cmag + (Math.random() * cmag));
 					for (var p = 0; p < npt; p++) {
 						var pxv = Math.round((6 * Math.random()) - 3);
@@ -11481,14 +10579,14 @@ function enginsnd() {
 				var flexd = (((skid[0] == 1) && (u[0].handb)) || (Math.abs(scz[0][0] - ((scz[0][1] + scz[0][0] + scz[0][2] + scz[0][3]) / 4)) > 0.1) || (Math.abs(scx[0][0] - ((scx[0][1] + scx[0][0] + scx[0][2] + scx[0][3]) / 4)) > 0.1));
 				if (!flexd) {
 					if (pedl) {
-						if ((Math.abs(speed[0]) > 0) && (Math.abs(speed[0]) <= carDefinition.swits[sel[0]][0])) {
-							var amp = (Math.abs(speed[0]) / carDefinition.swits[sel[0]][0]);
+						if ((Math.abs(speed[0]) > 0) && (Math.abs(speed[0]) <= cd.swits[sel[0]][0])) {
+							var amp = (Math.abs(speed[0]) / cd.swits[sel[0]][0]);
 							amp *= amp;
 							reqvol = (1 + amp);
 							reqpbr = (1 + amp);
 						}
-						if ((Math.abs(speed[0]) > carDefinition.swits[sel[0]][0]) && (Math.abs(speed[0]) <= carDefinition.swits[sel[0]][1])) {
-							var amp = ((Math.abs(speed[0]) - carDefinition.swits[sel[0]][0]) / (carDefinition.swits[sel[0]][1] - carDefinition.swits[sel[0]][0]));
+						if ((Math.abs(speed[0]) > cd.swits[sel[0]][0]) && (Math.abs(speed[0]) <= cd.swits[sel[0]][1])) {
+							var amp = ((Math.abs(speed[0]) - cd.swits[sel[0]][0]) / (cd.swits[sel[0]][1] - cd.swits[sel[0]][0]));
 							amp *= amp;
 							reqvol = (1 + amp);
 							if (speed < 0) {
@@ -11499,8 +10597,8 @@ function enginsnd() {
 								reqpbr = 2.1;
 							}
 						}
-						if ((Math.abs(speed[0]) > carDefinition.swits[sel[0]][1]) && (Math.abs(speed[0]) <= carDefinition.swits[sel[0]][2])) {
-							var amp = ((Math.abs(speed[0]) - carDefinition.swits[sel[0]][1]) / (carDefinition.swits[sel[0]][2] - carDefinition.swits[sel[0]][1]));
+						if ((Math.abs(speed[0]) > cd.swits[sel[0]][1]) && (Math.abs(speed[0]) <= cd.swits[sel[0]][2])) {
+							var amp = ((Math.abs(speed[0]) - cd.swits[sel[0]][1]) / (cd.swits[sel[0]][2] - cd.swits[sel[0]][1]));
 							amp *= amp;
 							reqvol = (1 + amp);
 							reqpbr = (1.6 + amp);
@@ -11510,12 +10608,12 @@ function enginsnd() {
 							}
 						}
 					} else {
-						var amp = (Math.abs(speed[0]) / carDefinition.swits[sel[0]][2]);
+						var amp = (Math.abs(speed[0]) / cd.swits[sel[0]][2]);
 						reqvol = (1 + (amp * 0.5));
 						reqpbr = (1 + amp);
 					}
-					if (flexr != (1 + (1.1 * carDefinition.engrev[sel[0]]))) {
-						flexr = (1 + (1.1 * carDefinition.engrev[sel[0]]));
+					if (flexr != (1 + (1.1 * cd.engrev[sel[0]]))) {
+						flexr = (1 + (1.1 * cd.engrev[sel[0]]));
 						flexm = (0.02 + (0.16 * Math.random()));
 					}
 				} else {
@@ -11525,8 +10623,8 @@ function enginsnd() {
 					}
 					reqpbr = flexr;
 					flexr -= flexm;
-					if (flexr < (1 + (0.5 * carDefinition.engrev[sel[0]]))) {
-						flexr = (1 + (1.1 * carDefinition.engrev[sel[0]]));
+					if (flexr < (1 + (0.5 * cd.engrev[sel[0]]))) {
+						flexr = (1 + (1.1 * cd.engrev[sel[0]]));
 						flexm = (0.02 + (0.16 * Math.random()));
 					}
 				}
@@ -11629,7 +10727,7 @@ function enginsnd() {
 		if (abo < 0) {
 			abo = 0;
 		}
-		engsource.playbackRate.value = (1 + (abo * carDefinition.engrev[sel[0]]));
+		engsource.playbackRate.value = (1 + (abo * cd.engrev[sel[0]]));
 	} else {
 		starteng(true);
 	}
@@ -12699,10 +11797,10 @@ function drawinter() {
 				} else {
 					drawcs(132, "You Lost!", 0, 0, 0, 3);
 					if (aflk) {
-						drawcs(192, "" + carDefinition.names[sel[i]] + " finished first, race over!", 0, 0, 0, 0);
+						drawcs(192, "" + cd.names[sel[i]] + " finished first, race over!", 0, 0, 0, 0);
 						aflk = false;
 					} else {
-						drawcs(192, "" + carDefinition.names[sel[i]] + " finished first, race over!", 0, 128, 255, 0);
+						drawcs(192, "" + cd.names[sel[i]] + " finished first, race over!", 0, 128, 255, 0);
 						aflk = true;
 					}
 					winner = false;
@@ -12855,8 +11953,8 @@ function drawinter() {
 				}
 			}
 		}
-		//rd.fillText(("remember to disable ai always fixing"), (130 * avm), (100 * avm)); //debug string
-		//console.log(loop[0]);
+		rd.fillText(("loop " + loop[0] + " | hbStunt " + handBrakeStunt[0]), (130 * avm), (100 * avm)); //debug string
+		console.log(loop[0]);
 		var lalign = (canw - (290 * avm));
 		if ((canw / canh) < 1.3) {
 			lalign = (canw - (200 * avm));
@@ -12866,7 +11964,7 @@ function drawinter() {
 		rd.fillStyle = "#000000";
 		rd.fillText("Damage", (lalign - (15 * avm)), (19 * avm));
 		rd.fillText("Power", (lalign - (15 * avm)), (55 * avm));
-		var trav = (98 * (hitmag[0] / carDefinition.maxmag[car[0].typ]));
+		var trav = (98 * (hitmag[0] / cd.maxmag[car[0].typ]));
 		if (trav > 98) {
 			//trav = 98;
 		}
@@ -13292,12 +12390,12 @@ function drawinter() {
 					dested[i] = cp.dested[i];
 					if (dested[i] == 1) {
 						wasay = true;
-						say = "" + carDefinition.names[sel[i]] + " has been wasted!";
+						say = "" + cd.names[sel[i]] + " has been wasted!";
 						tcnt = -15;
 					}
 					if (dested[i] == 2) {
 						wasay = true;
-						say = "You wasted " + carDefinition.names[sel[i]] + "!";
+						say = "You wasted " + cd.names[sel[i]] + "!";
 						tcnt = -15;
 					}
 				}
@@ -13802,7 +12900,6 @@ function endgame() {
 		rd.fillRect(0, 0, canw, canh);
 		rd.globalAlpha = 1;
 	}
-	if (noEndScreenFade) fredo = 50;
 	if (fredo >= 50) {
 		var contxt = "Congratulations!";
 		if (!winner) {
@@ -13845,7 +12942,7 @@ function endgame() {
 			if (cp.stage != 17) {
 				var andcar = "";
 				if (unlcar != -1) {
-					andcar = " and " + carDefinition.names[unlcar] + "";
+					andcar = " and " + cd.names[unlcar] + "";
 				}
 				rd.fillText("Stage " + (cp.stage + 1) + "" + andcar + " is now unlocked!", (640 * mw), (340 * mh));
 			} else {
@@ -13944,9 +13041,9 @@ function drawcarselect() {
 		rd.textBaseline = "middle";
 		rd.strokeStyle = "#001A78";
 		rd.lineWidth = (10 * avm);
-		rd.strokeText(carDefinition.names[sel[0]], (640 * mw), (120 * mh));
+		rd.strokeText(cd.names[sel[0]], (640 * mw), (120 * mh));
 		rd.fillStyle = "#C1EEFF";
-		rd.fillText(carDefinition.names[sel[0]], (640 * mw), (120 * mh));
+		rd.fillText(cd.names[sel[0]], (640 * mw), (120 * mh));
 		if (u[0].right) {
 			if (sel[0] != 18) {
 				nextc = 1;
@@ -13992,7 +13089,7 @@ function drawcarselect() {
 			rd.strokeText("Top Speed", (lefy + (180 * avm)), (550 * mh));
 			rd.fillStyle = "#A3D5FF";
 			rd.fillText("Top Speed", (lefy + (180 * avm)), (550 * mh));
-			var perci = ((carDefinition.swits[sel[0]][2] - 22) / 9);
+			var perci = ((cd.swits[sel[0]][2] - 22) / 9);
 			if (perci < 0.2) {
 				perci = 0.2;
 			}
@@ -14002,7 +13099,7 @@ function drawcarselect() {
 			rd.strokeText("Acceleration", (lefy + (180 * avm)), ((550 * mh) + (40 * avm)));
 			rd.fillStyle = "#A3D5FF";
 			rd.fillText("Acceleration", (lefy + (180 * avm)), ((550 * mh) + (40 * avm)));
-			perci = ((carDefinition.acelf[sel[0]][1] * carDefinition.acelf[sel[0]][0] * carDefinition.acelf[sel[0]][2] * carDefinition.grip[sel[0]]) / 0.77);
+			perci = ((cd.acelf[sel[0]][1] * cd.acelf[sel[0]][0] * cd.acelf[sel[0]][2] * cd.grip[sel[0]]) / 0.77);
 			if (perci > 1) {
 				perci = 1;
 			}
@@ -14012,14 +13109,14 @@ function drawcarselect() {
 			rd.strokeText("Handling", (lefy + (180 * avm)), ((550 * mh) + (80 * avm)));
 			rd.fillStyle = "#A3D5FF";
 			rd.fillText("Handling", (lefy + (180 * avm)), ((550 * mh) + (80 * avm)));
-			perci = carDefinition.dishandle[sel[0]];
+			perci = cd.dishandle[sel[0]];
 			drawcoolrect((lefy + (300 * avm)), ((550 * mh) - (7 * avm) + (80 * avm)), 200, 20, "#FF1301", "#FFBA01", "#29C2F0", perci);
 			rd.strokeStyle = "#00284A";
 			rd.lineWidth = (6 * avm);
 			rd.strokeText("Stunts", (rigy - (290 * avm)), (550 * mh));
 			rd.fillStyle = "#A3D5FF";
 			rd.fillText("Stunts", (rigy - (290 * avm)), (550 * mh));
-			perci = (((carDefinition.airc[sel[0]] * 10 * carDefinition.airs[sel[0]] * carDefinition.bounce[sel[0]]) + 28) / 139);
+			perci = (((cd.airc[sel[0]] * 10 * cd.airs[sel[0]] * cd.bounce[sel[0]]) + 28) / 139);
 			if (perci > 1) {
 				perci = 1;
 			}
@@ -14029,7 +13126,7 @@ function drawcarselect() {
 			rd.strokeText("Strength", (rigy - (290 * avm)), ((550 * mh) + (40 * avm)));
 			rd.fillStyle = "#A3D5FF";
 			rd.fillText("Strength", (rigy - (290 * avm)), ((550 * mh) + (40 * avm)));
-			perci = ((carDefinition.moment[sel[0]] + 0.5) / 2.6);
+			perci = ((cd.moment[sel[0]] + 0.5) / 2.6);
 			if (perci > 1) {
 				perci = 1;
 			}
@@ -14039,7 +13136,7 @@ function drawcarselect() {
 			rd.strokeText("Endurance", (rigy - (290 * avm)), ((550 * mh) + (80 * avm)));
 			rd.fillStyle = "#A3D5FF";
 			rd.fillText("Endurance", (rigy - (290 * avm)), ((550 * mh) + (80 * avm)));
-			perci = carDefinition.outdam[sel[0]];
+			perci = cd.outdam[sel[0]];
 			drawcoolrect((rigy - (170 * avm)), ((550 * mh) - (7 * avm) + (80 * avm)), 200, 20, "#FF1301", "#FFBA01", "#29C2F0", perci);
 		} else {
 			rd.letterSpacing = "1px";
@@ -14418,7 +13515,7 @@ function drawstageselect() {
 				}
 				u[0].left = false;
 			}
-			if ((drawbutton(9, (210 * avm), (130 * mh), 220, 56, "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")", "rgb(" + rgb2[0] + "," + rgb2[1] + "," + rgb2[2] + ")", "rgb(" + rgb3[0] + "," + rgb3[1] + "," + rgb3[2] + ")", "rgb(" + rgb4[0] + "," + rgb4[1] + "," + rgb4[2] + ")", 3, " Car Select", 15, 0.7, btimg[5], 0.7, false)) || (escape)) {
+			if ((drawbutton(9, (210 * avm), (130 * mh), 150, 56, "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")", "rgb(" + rgb2[0] + "," + rgb2[1] + "," + rgb2[2] + ")", "rgb(" + rgb3[0] + "," + rgb3[1] + "," + rgb3[2] + ")", "rgb(" + rgb4[0] + "," + rgb4[1] + "," + rgb4[2] + ")", 3, " Back", 20, 0.7, btimg[5], 0.7, false)) || (escape)) {
 				GoBackVarFix();
 			}
 			if (cp.stage > 1) {
@@ -14726,12 +13823,12 @@ function arrow(pnt, misdcp, pntcar) {
 		}
 		an =  - (90 + ad + ((Math.atan(((car[pnti].z - car[im].z) / (car[pnti].x - car[im].x))) / 0.017453292519943295)));
 		var stspace = "";
-		for (var i = 0; i < carDefinition.names[car[pnti].typ].length; i++) {
+		for (var i = 0; i < cd.names[car[pnti].typ].length; i++) {
 			stspace += "  ";
 		}
 		//pointtocar
 		
-		var trav = (98 * (hitmag[pnti] / carDefinition.maxmag[car[pnti].typ]));
+		var trav = (98 * (hitmag[pnti] / cd.maxmag[car[pnti].typ]));
 		if (trav > 98) {
 			//trav = 98;
 		}
@@ -14763,7 +13860,7 @@ function arrow(pnt, misdcp, pntcar) {
 		drawbarSimple((560 * mw), (15 * avm), "#FC4D00", "#B20000", "rgb(" + r + "," + g + "," + b + ")", (trav / 98));
 		
 		drawcs(16, "[" + stspace + "]", 76, 67, 240, 1);
-		drawcs(18, carDefinition.names[car[pnti].typ], 0, 0, 0, 1);
+		drawcs(18, cd.names[car[pnti].typ], 0, 0, 0, 1);
 	}
 	an += camxz;
 	while (an < 0) {
