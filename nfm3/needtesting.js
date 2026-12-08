@@ -16229,7 +16229,7 @@ function drawcarselect() {
 		rd.fillStyle = "#C1EEFF";
 		rd.fillText(carDefinition.names[sel[0]], (640 * mw), (100 * mh));
 		
-		if (carDefinition.author[sel[0]]) {
+		if (carDefinition.author?.[sel[0]]) {
 			rd.letterSpacing = "1px";
 			rd.font = "" + (11 * (mh + mw)) + "px verd";
 			rd.textAlign = "center";
