@@ -402,6 +402,48 @@ function allDataLoaded() { /* toolsContainer is loaded by madLoader!!! */
       }
 
       function init() {
+	  // --- DRAG AND DROP CUSTOM STAGES ---
+window.addEventListener("dragover", function(e) {
+    e.preventDefault(); // Required to allow dropping
+});
+
+window.addEventListener("drop", function(e) {
+    e.preventDefault();
+    
+    // Only allow dropping when sitting on the Stage Select screen!
+    if (typeof fase === 'undefined' || fase !== 4) return;
+
+    var files = e.dataTransfer.files;
+    if (files.length === 0) return;
+
+    var hasTxt = false;
+    var hasMusic = false;
+
+    for (var i = 0; i < files.length; i++) {
+        var file = files[i];
+        
+        if (file.name.toLowerCase().endsWith(".txt")) {
+            hasTxt = true;
+            var reader = new FileReader();
+            reader.onload = function(evt) {
+                window.customStageText = evt.target.result;
+                triggerCustomStageReload();
+            };
+            reader.readAsText(file);
+        } else {
+            // Assume anything else is music!
+            hasMusic = true;
+            if (window.customMusicURL) URL.revokeObjectURL(window.customMusicURL); 
+            window.customMusicURL = URL.createObjectURL(file); // Fakes a local server URL!
+        }
+    }
+    
+    // If they only dropped music (no stage text), trigger a reload anyway to apply it!
+    if (!hasTxt && hasMusic) {
+        triggerCustomStageReload();
+    }
+});
+// -----------------------------------
         gotGamepads();
         document.getElementById("loading").style.visibility = "hidden";
 		if (whatConfig == "testing") {

@@ -3,8 +3,40 @@ if (!isSecureContext) alert("NFM will not run outside of secure context!!! pleas
 // cd. = carDefinitun.
 rel1 = 0;
 rel2 = 0;
+fixCentreOfGravityForCars = true;
+var forceRedBrakeLights = true; // Forces brake lights to emit pure red light
 stageLightsOn = false;
 NFMWheels = false;
+swapRotationAndY = false;
+stagePieceIDCustomStart = false;
+
+var useClassicScrollingBackground = true; 
+var classicBgImageSrc = "data/track.jpg"; 
+var classicBgTint = [1.0, 1.0, 1.0]; 
+
+// ADDED SPEED VARIABLE: Positive = Scrolls Left. Negative = Scrolls Right!
+var classicBgScrollSpeed = 0.01; 
+
+var classicBgTexture = null;
+var classicBgLoaded = false;
+var classicBgScroll = 0.0;
+var bgQuadVBuf = null;
+
+// --- CASCADED RAYCAST SHADOW SETTINGS ---
+window.useRaycastShadows = true;
+window.shadowResolution = 1024;   // 1024x1024 is plenty now that we have two cascades!
+window.shadowAreaNear = 180.0;	// Ultra-crisp High-Res box (follows the car tightly)
+window.shadowAreaFar = 2000.0;	 // Massive Low-Res box (covers the surrounding track)
+window.shadowDarkness = 0.55; 
+window.enableSelfShadows = false; 
+
+window.shadowFBONear = null; window.shadowMapNear = null;
+window.shadowFBOFar = null;  window.shadowMapFar = null;
+window.isShadowPass = false;
+window.activeLightViewMatrix = null;
+window.uLightSpaceMatrixNear = null;
+window.uLightSpaceMatrixFar = null;
+
 // Controls wheel roundness! NFM Classic = 6, Smooth = 16
 window.WHEEL_SEGMENTS = 10;
 /* ----- original modded files by Kirtide, HD textures by Maxine, further maddened by dmack6464 ----- */
@@ -72,6 +104,37 @@ you just have to be resigned...
 you're crashing by design!!!
 */
 
+// Global Map of all standard Stage Pieces
+window.stagePieceNames = [
+	"road", "froad", "twister2", "twister1", "turn", "offroad", "bumproad", "offturn", 
+	"nroad", "nturn", "roblend", "noblend", "rnblend", "roadend", "offroadend", "hpground", 
+	"ramp30", "cramp35", "dramp15", "dhilo15", "slide10", "takeoff", "sramp22", "offbump", 
+	"offramp", "sofframp", "halfpipe", "spikes", "rail", "thewall", "checkpoint", "fixpoint", 
+	"offcheckpoint", "sideoff", "bsideoff", "uprise", "riseroad", "sroad", "soffroad", "tside", 
+	"launchpad", "takeoff", "speedramp", "offhill", "slider", "uphill", "roll1", "roll2", 
+	"roll3", "roll4", "roll5", "roll6", "opile1", "opile2", "aircheckpoint", "tree1", "tree2", 
+	"tree3", "tree4", "tree5", "tree6", "tree7", "tree8", "cac1", "cac2", "cac3"
+];
+// --- MODERN STRING-BASED STAGE PIECE PARSER ---
+function parseStagePieceId(val, fallbackId) {
+	if (!val) return 0;
+	var str = val.trim();
+	
+	// If it's a pure number, treat it as the classic NFM ID (minus 10)
+	if (!isNaN(Number(str))) {
+		return parseInt(str) - 10;
+	}
+	
+	// Otherwise, it's a string name. Strip folder prefixes (e.g. "nfm2/sroad" -> "sroad")
+	if (str.indexOf('/') !== -1) str = str.substring(str.lastIndexOf('/') + 1);
+	
+	// Strip file extensions if they included them (e.g. "sroad.rad" -> "sroad")
+	if (str.indexOf('.') !== -1) str = str.split('.')[0];
+	
+	var idx = window.stagePieceNames.indexOf(str.toLowerCase());
+	return idx !== -1 ? idx : (fallbackId || 0); // Safely fallback! // Default to 'road' (0) if missing to prevent game crashes!
+}
+
 function onChipTuneLoaded() { //this function is a callback modded into chiptune3 / (mono-output), apparently it lacks
 	if (stageMusicPlaying) {  //a callback function when the music is ready to play...
 		//console.log("loaded!");
@@ -79,8 +142,136 @@ function onChipTuneLoaded() { //this function is a callback modded into chiptune
 		window.chiptune.setTempo(stageSoundTrackTempo);//i was cooking up....
 		window.chiptune.setPitch(stageSoundTrackPitch);
 	} else {
-		window.chiptune.setVol(0.1);
+		window.chiptune.setVol(0.9); //main menu music is controlled here now..?
 	}
+}
+
+function triggerCustomStageReload() {
+	if (typeof stopstagetrack === 'function') stopstagetrack();
+	
+	// Force the engine to instantly jump back to the loading screen to rebuild the stage!
+	stageload = -1;
+	flkun = 1;
+	fase = 3; 
+}
+
+function clearCustomStageData() {
+	window.customStageText = null;
+	if (window.customMusicURL) {
+		URL.revokeObjectURL(window.customMusicURL); // Prevent memory leaks
+		window.customMusicURL = null;
+	}
+}
+
+// Initialize the global 2D array to hold the procedural meshes
+window.proceduralDust = [];
+for (var i = 0; i < 9; i++) window.proceduralDust[i] = [];
+
+// --- DYNAMIC POLYGON DUST GENERATOR ---
+// Generates soft, textureless volumetric puffs using Radial Vertex Alpha!
+function generateDynamicDust(r, g, b) {
+	var hsl = rgbToHsl(r, g, b);
+	hsl[2] *= 1.2; // Boost brightness for the dirt
+	if (hsl[2] > 1) hsl[2] = 1;
+	var dirtRgb = hslToRgb(hsl[0], hsl[1], hsl[2]);
+
+	// Helper to generate a soft procedural puff
+	function createPuff(rC, gC, bC, maxAlpha) {
+		var mesh = newrad3D();
+		var verts = [], colors = [], norms = [], indices = [];
+		var size = 3.0; // The physical radius of the dust polygon
+		
+		// 1. Center Vertex (Holds the max opacity)
+		verts.push(0, 0, 0);
+		colors.push(rC/255, gC/255, bC/255, maxAlpha);
+		norms.push(0, 0, 1);
+		
+		// 2. Outer Vertices (100% Transparent to create a soft, faded edge!)
+		var numSegments = 8;
+		for(var i=0; i<numSegments; i++) {
+			var angle = i * Math.PI * 2 / numSegments;
+			verts.push(Math.cos(angle) * size, Math.sin(angle) * size, 0);
+			colors.push(rC/255, gC/255, bC/255, 0.0); 
+			norms.push(0, 0, 1);
+		}
+		
+		// 3. Triangulate the Octagon
+		for(var i=1; i<=numSegments; i++) {
+			var next = (i % numSegments) + 1;
+			indices.push(0, i, next);
+		}
+		
+		mesh.vbuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+		mesh.cbuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, mesh.cbuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(colors), gl.STATIC_DRAW);
+		mesh.nbuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, mesh.nbuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(norms), gl.STATIC_DRAW);
+		mesh.ibuf = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+		
+		mesh.ni = indices.length;
+		mesh.alpha = 1;	   // Enable standard transparency blending
+		mesh.ownshade = true; // Use unlit flat shading (bypasses 3D car shadows)
+		mesh.isParticle = true; // Tells the GPU this is NOT a car window!
+		mesh.loaded = 1;
+		return mesh;
+	}
+
+	for (var i = 0; i < 9; i++) {
+		for (var j = 0; j < 5; j++) {
+			// Delete old buffers to prevent memory leaks during live color changes!
+			var old = window.proceduralDust[i][j];
+			if (old && old.loaded) {
+				gl.deleteBuffer(old.vbuf); gl.deleteBuffer(old.cbuf);
+				gl.deleteBuffer(old.nbuf); gl.deleteBuffer(old.ibuf);
+			}
+
+			if (i < 3) {
+				// Standard White/Gray Smoke (0-2)
+				var alpha = 0.2 - (j * 0.1);
+				window.proceduralDust[i][j] = createPuff(192, 192, 192, alpha);
+			} else if (i < 6) {
+				// Skidding Smoke (3-5)
+				var alpha = (5 - j) / 5.0;
+				window.proceduralDust[i][j] = createPuff(228, 217, 192, alpha);
+			} else {
+				// Off-Road Dirt (6-8)
+				var alpha = 0.4 - (j * 0.15);
+				window.proceduralDust[i][j] = createPuff(dirtRgb[0], dirtRgb[1], dirtRgb[2], alpha);
+			}
+		}
+	}
+}
+
+function initShadows() {
+	if (window.shadowFBONear) return;
+	var ext = gl.getExtension('WEBGL_depth_texture');
+	if (!ext) { console.warn("Depth textures not supported!"); window.useRaycastShadows = false; return; }
+
+	function createCascade() {
+		var tex = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, tex);
+		gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT, window.shadowResolution, window.shadowResolution, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+		var fbo = gl.createFramebuffer();
+		gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+		gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+
+		var dummyColor = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, dummyColor);
+		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, window.shadowResolution, window.shadowResolution, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+		gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, dummyColor, 0);
+		return {fbo: fbo, tex: tex};
+	}
+	
+	var near = createCascade();
+	window.shadowFBONear = near.fbo; window.shadowMapNear = near.tex;
+	
+	var far = createCascade();
+	window.shadowFBOFar = far.fbo; window.shadowMapFar = far.tex;
+	
+	gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 }
 
 function pulseSky() { //does nothing right now, potential experiements in the future?
@@ -325,7 +516,7 @@ function newrad3D() {
 }
 
 
-function loadXRad(file, rad, isStagePiece, isCheckpoint) {
+function loadXRad(file, rad, isStagePiece, isCheckpoint, carID) {
 	rad.loaded = 0;
 	rad.bndmax = 20; // Default collision depth
 	rad.skid = -1; // Default to -1
@@ -367,7 +558,13 @@ function loadXRad(file, rad, isStagePiece, isCheckpoint) {
 				var line = lines[i].trim();
 				if (!line || line.startsWith("#")) continue;
 
-				if (line === "road()") {
+				if (line.startsWith("author(")) {
+					if (!isStagePiece) {
+						var authorString = line.substring(line.indexOf("(") + 1, line.lastIndexOf(")"));
+						if (!carDefinition.author) carDefinition.author = [];
+						carDefinition.author[carID] = authorString;
+					}
+				} else if (line === "road()") {
 					hasRoadProperty = true;
 				}  else if (line === "stonecold" || line === "newstone") {
 					hasStonecold = true;
@@ -527,6 +724,39 @@ function loadXRad(file, rad, isStagePiece, isCheckpoint) {
 					}
 				}
 			}
+			
+			// --- NEW: AUTO-CENTERING ---
+			if ((!isStagePiece) && (fixCentreOfGravityForCars)) {
+				var minX = webgl_verts[0], maxX = webgl_verts[0];
+				var minY = webgl_verts[1], maxY = webgl_verts[1];
+				var minZ = webgl_verts[2], maxZ = webgl_verts[2];
+				for (var j = 0; j < webgl_verts.length; j += 3) {
+					if (webgl_verts[j] < minX) minX = webgl_verts[j];
+					if (webgl_verts[j] > maxX) maxX = webgl_verts[j];
+					if (webgl_verts[j+1] < minY) minY = webgl_verts[j+1];
+					if (webgl_verts[j+1] > maxY) maxY = webgl_verts[j+1];
+					if (webgl_verts[j+2] < minZ) minZ = webgl_verts[j+2];
+					if (webgl_verts[j+2] > maxZ) maxZ = webgl_verts[j+2];
+				}
+				rad.cx = (minX + maxX) / 2;
+				rad.cy = 0;
+				rad.cz = (minZ + maxZ) / 2;
+				
+				for (var j = 0; j < webgl_verts.length; j += 3) {
+					webgl_verts[j] -= rad.cx;
+					webgl_verts[j+1] -= rad.cy;
+					webgl_verts[j+2] -= rad.cz;
+				}
+				
+				if (rad.legacyWheels && rad.legacyWheels.length > 0) {
+					for (var w = 0; w < rad.legacyWheels.length; w++) {
+						rad.legacyWheels[w].x -= rad.cx;
+						rad.legacyWheels[w].y -= rad.cy;
+						rad.legacyWheels[w].z -= rad.cz;
+					}
+				}
+			}
+			// ---------------------------
 
 			rad.vbuf = gl.createBuffer();
 			gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
@@ -2684,6 +2914,7 @@ function drawparticle(rad, ox, oy, oz, omat) {
 		
 		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, rad.ibuf);
 		gl.useProgram(programInfo[0].program);
+		if (programInfo[0].uniformLocations.uEnableShadows) gl.uniform1f(programInfo[0].uniformLocations.uEnableShadows, 0.0);
 		
 		gl.uniformMatrix4fv(programInfo[0].uniformLocations.projectionMatrix, false, cmat);
 		gl.uniformMatrix4fv(programInfo[0].uniformLocations.modelViewMatrix, false, mvMat);
@@ -2694,7 +2925,7 @@ function drawparticle(rad, ox, oy, oz, omat) {
 }
 
 
-function drawrad3D(rad, ox, oy, oz, omat) {
+function drawrad3D(rad, ox, oy, oz, omat, forceUnlit) {
 	if (!rad.loaded) return;
 	lastCPActive = (onlastcheck && rad.isLastCP);
 
@@ -2704,7 +2935,7 @@ function drawrad3D(rad, ox, oy, oz, omat) {
 		if (rad.alpha == 2) gl.blendFunc(gl.ONE_MINUS_CONSTANT_COLOR, gl.DST_COLOR);
 		if (rad.alpha == 3) gl.blendFunc(gl.ONE_MINUS_CONSTANT_COLOR, gl.DST_ALPHA);
 	} else {
-		gl.disable(gl.BLEND); // THIS IS THE FIX!
+		gl.disable(gl.BLEND);
 	}
 
 	var pro = 1;
@@ -2721,26 +2952,68 @@ function drawrad3D(rad, ox, oy, oz, omat) {
 	var rmat = omat !== undefined ? omat : rad.mat;
 	if (rmat == null) rmat = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 
-	// Build a temporary ModelView matrix for the shader so we don't mutate the original!
+	// Build the Matrix
 	var mvMat = new Float32Array(16);
-	for(var i=0; i<16; i++) mvMat[i] = rmat[i];
-	mvMat[12] = (rx - camx);
-	mvMat[13] = (ry - camy);
-	mvMat[14] = (rz - camz);
+	if (window.isShadowPass) {
+		var worldMat = new Float32Array(rmat);
+		worldMat[12] = rx; worldMat[13] = ry; worldMat[14] = rz;
+		mat4.multiply(mvMat, window.activeLightViewMatrix, worldMat);
+	} else {
+		for(var i=0; i<16; i++) mvMat[i] = rmat[i];
+		mvMat[12] = (rx - camx); mvMat[13] = (ry - camy); mvMat[14] = (rz - camz);
+	}
 
+	var activePro = window.isShadowPass ? 8 : pro;
+	
+	// --- EARLY EXIT FOR SHADOW PASS (ULTRA FAST) ---
+	if (activePro === 8) {
+		gl.useProgram(programInfo[8].program);
+		
+		gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
+		gl.vertexAttribPointer(programInfo[8].attribLocations.vertexPosition, 3, gl.FLOAT, false, 0, 0);
+		gl.enableVertexAttribArray(programInfo[8].attribLocations.vertexPosition);
+		
+		// BIND NORMALS: Required so the Shadow Shader can check if it's the "FINISH" text!
+		if (rad.nbuf && programInfo[8].attribLocations.vertexNormal !== -1) {
+			gl.bindBuffer(gl.ARRAY_BUFFER, rad.nbuf);
+			gl.vertexAttribPointer(programInfo[8].attribLocations.vertexNormal, 3, gl.FLOAT, false, 0, 0);
+			gl.enableVertexAttribArray(programInfo[8].attribLocations.vertexNormal);
+		}
+		
+		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, rad.ibuf); 
+		
+		gl.uniformMatrix4fv(programInfo[8].uniformLocations.projectionMatrix, false, cmat);
+		gl.uniformMatrix4fv(programInfo[8].uniformLocations.modelViewMatrix, false, mvMat);
+		
+		// PASS CHECKPOINT STATE: So the shadow knows if the FINISH text should be rendered!
+		if (programInfo[8].uniformLocations.uLastCheckRemaining) {
+			gl.uniform1f(programInfo[8].uniformLocations.uLastCheckRemaining, lastCPActive ? 1.0 : 0.0);
+		}
+		
+		if (rad.use32Int) gl.drawElements(gl.TRIANGLES, rad.ni, gl.UNSIGNED_INT, 0);
+		else gl.drawElements(gl.TRIANGLES, rad.ni, gl.UNSIGNED_SHORT, 0);
+		return; 
+	}
+	// -----------------------------------------------
+
+	// Normal render setup...
+	gl.useProgram(programInfo[activePro].program);
+
+	// --- RESTORED: NORMAL MATRIX CALCULATION ---
 	var normalMatrix = null;
-	if (pro == 1 || pro == 5) { 
+	if (pro === 1 || pro === 5 || pro === 0) { 
 		normalMatrix = mat4.create();
 		mat4.invert(normalMatrix, mvMat);
 		mat4.transpose(normalMatrix, normalMatrix);
 	}
+	// -------------------------------------------
 
-	// === MAIN MODEL DRAW ===
+	// --- FIX 2: RESTORED MAIN BUFFER BINDINGS ---
 	gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
 	gl.vertexAttribPointer(programInfo[pro].attribLocations.vertexPosition, 3, gl.FLOAT, false, 0, 0);
 	gl.enableVertexAttribArray(programInfo[pro].attribLocations.vertexPosition);
 
-	if (pro == 1 || pro == 5) {
+	if (pro === 1 || pro === 5 || pro === 0) {
 		gl.bindBuffer(gl.ARRAY_BUFFER, rad.nbuf);
 		gl.vertexAttribPointer(programInfo[pro].attribLocations.vertexNormal, 3, gl.FLOAT, false, 0, 0);
 		gl.enableVertexAttribArray(programInfo[pro].attribLocations.vertexNormal);
@@ -2757,7 +3030,7 @@ function drawrad3D(rad, ox, oy, oz, omat) {
 	}
 
 	gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, rad.ibuf);
-	gl.useProgram(programInfo[pro].program);
+	// --------------------------------------------
 
 	if (pro == 5) {
 		if (programInfo[5].uniformLocations.applySnapFilter) gl.uniform1f(programInfo[5].uniformLocations.applySnapFilter, stageLightsOn ? 0.0 : 1.0);
@@ -2766,18 +3039,27 @@ function drawrad3D(rad, ox, oy, oz, omat) {
 		if (programInfo[5].uniformLocations.uLastCheckRemaining) gl.uniform1f(programInfo[5].uniformLocations.uLastCheckRemaining, lastCPActive ? 1.0 : 0.0);
 		if (programInfo[5].uniformLocations.uAutoFlip) gl.uniform1f(programInfo[5].uniformLocations.uAutoFlip, rad.isCheckpoint ? 1.0 : 0.0);
 		if (programInfo[5].uniformLocations.uDisableFog !== undefined) gl.uniform1f(programInfo[5].uniformLocations.uDisableFog, rad.disableFog ? 1.0 : 0.0);
-		if (programInfo[5].uniformLocations.uUnlit) gl.uniform1f(programInfo[5].uniformLocations.uUnlit, rad.ownshade ? 1.0 : 0.0);
+		if (programInfo[5].uniformLocations.uUnlit) {
+			var isUnlit = (rad.ownshade || forceUnlit) ? 1.0 : 0.0;
+			gl.uniform1f(programInfo[5].uniformLocations.uUnlit, isUnlit);
+		}
+		if (programInfo[5].uniformLocations.uForceRedBrakes) {
+			gl.uniform1f(programInfo[5].uniformLocations.uForceRedBrakes, forceRedBrakeLights ? 1.0 : 0.0);
+		}
 		if (programInfo[5].uniformLocations.uUsesSpecialLighting) {
 			gl.uniform1f(programInfo[5].uniformLocations.uUsesSpecialLighting, rad.usesSpecialLighting ? 0.0 : 1.0);
 		}
 		if (programInfo[5].uniformLocations.uStrictShader) {
 			gl.uniform1f(programInfo[5].uniformLocations.uStrictShader, rad.strictShader ? 1.0 : 0.0);
 		}
+
+		// --- ADDED PROCEDURAL BLEND MODE SELECTION ---
 		var envMode = 0.0;
 		if (rad === skydom) envMode = 1.0;
-		else if (rad === ground || rad === window.proceduralBaseFloor) envMode = 2.0;
-		else if (rad === window.proceduralClouds) envMode = 3.0;
-		else if (rad === window.proceduralMountains) envMode = 4.0;
+		else if (rad === ground || (window.proceduralBaseFloor && rad === window.proceduralBaseFloor)) envMode = 2.0;
+		else if (window.proceduralClouds && rad === window.proceduralClouds) envMode = 3.0;
+		else if (window.proceduralMountains && rad === window.proceduralMountains) envMode = 4.0;
+		else if (rad.isParticle) envMode = 5.0; // NEW: Protects transparent particles from the Glass Shader!
 		if (programInfo[5].uniformLocations.uEnvBlendMode) {
 			gl.uniform1f(programInfo[5].uniformLocations.uEnvBlendMode, envMode);
 		}
@@ -2787,6 +3069,32 @@ function drawrad3D(rad, ox, oy, oz, omat) {
 	gl.uniformMatrix4fv(programInfo[pro].uniformLocations.modelViewMatrix, false, mvMat); // Use temp matrix
 	if (pro == 1 || pro == 5) {
 		gl.uniformMatrix4fv(programInfo[pro].uniformLocations.normalMatrix, false, normalMatrix);
+	}
+	
+	var shadowsActive = (window.useRaycastShadows && window.shadowMapNear && window.shadowMapFar && (fase == 7 || fase == 8 || fase == 9 || fase == 10));
+	var texelDepthNear = ((window.shadowAreaNear * 2.0) / window.shadowResolution) / 2999.0;
+	var texelDepthFar  = ((window.shadowAreaFar  * 2.0) / window.shadowResolution) / 2999.0;
+
+	if (pro >= 0 && pro <= 5) {
+		if (programInfo[pro].uniformLocations.uEnableShadows) {
+			gl.uniform1f(programInfo[pro].uniformLocations.uEnableShadows, shadowsActive ? 1.0 : 0.0);
+		}
+		if (shadowsActive) {
+			if (normalMatrix && programInfo[pro].uniformLocations.normalMatrix) gl.uniformMatrix4fv(programInfo[pro].uniformLocations.normalMatrix, false, normalMatrix);
+			if (programInfo[pro].uniformLocations.uLightSpaceMatrixNear) gl.uniformMatrix4fv(programInfo[pro].uniformLocations.uLightSpaceMatrixNear, false, window.uLightSpaceMatrixNear);
+			if (programInfo[pro].uniformLocations.uLightSpaceMatrixFar) gl.uniformMatrix4fv(programInfo[pro].uniformLocations.uLightSpaceMatrixFar, false, window.uLightSpaceMatrixFar);
+			if (programInfo[pro].uniformLocations.uCamPos) gl.uniform3f(programInfo[pro].uniformLocations.uCamPos, camx, camy, camz);
+			if (programInfo[pro].uniformLocations.uShadowTexelNear) gl.uniform1f(programInfo[pro].uniformLocations.uShadowTexelNear, texelDepthNear);
+			if (programInfo[pro].uniformLocations.uShadowTexelFar) gl.uniform1f(programInfo[pro].uniformLocations.uShadowTexelFar, texelDepthFar);
+			
+			gl.activeTexture(gl.TEXTURE1);
+			gl.bindTexture(gl.TEXTURE_2D, window.shadowMapNear);
+			if (programInfo[pro].uniformLocations.uShadowMapNear) gl.uniform1i(programInfo[pro].uniformLocations.uShadowMapNear, 1);
+			
+			gl.activeTexture(gl.TEXTURE2);
+			gl.bindTexture(gl.TEXTURE_2D, window.shadowMapFar);
+			if (programInfo[pro].uniformLocations.uShadowMapFar) gl.uniform1i(programInfo[pro].uniformLocations.uShadowMapFar, 2);
+		}
 	}
 
 	if (pro !== 0 && pro !== 5) {
@@ -2798,22 +3106,21 @@ function drawrad3D(rad, ox, oy, oz, omat) {
 		gl.uniform1i(programInfo[pro].uniformLocations.uSampler, 0);
 	}
 	
-	// --- 1. ENABLE POLYGON OFFSET ---
-	// Pushes the solid triangles slightly into the screen (away from the camera).
-	// Factor 1.0 pushes slanted polygons back, Units 2.0 pushes flat polygons back.
-	if (rad.hasEdges && rad.edgebuf) {
-		gl.enable(gl.POLYGON_OFFSET_FILL);
-		gl.polygonOffset(0.19, 0.19); 
+	// --- 1. DYNAMIC POLYGON OFFSET ---
+	// If rad.depthOrder is provided, we subtract 1.0 native depth unit per index.
+	// Piece #100 gets -100 units, pulling its Z-buffer rendering perfectly on top of Piece #99!
+	var polyUnits = 0.1;
+	if (rad.depthOrder !== undefined) {
+		polyUnits = 0.1 - (rad.depthOrder * 1.0);
 	}
+	
+
 
 	// 2. Draw the solid mesh!
 	if (rad.use32Int) gl.drawElements(gl.TRIANGLES, rad.ni, gl.UNSIGNED_INT, 0);
 	else gl.drawElements(gl.TRIANGLES, rad.ni, gl.UNSIGNED_SHORT, 0);
-	
-	// 3. DISABLE POLYGON OFFSET
-	if (rad.hasEdges && rad.edgebuf) {
-		gl.disable(gl.POLYGON_OFFSET_FILL);
-	}
+
+
 
 	// === BLACK OUTLINES FOR LEGACY .rad MODELS ===
 	if (rad.hasEdges && rad.edgebuf && rad.edgeColorBuf) {
@@ -2856,6 +3163,37 @@ function drawrad3D(rad, ox, oy, oz, omat) {
 			if (programInfo[0].uniformLocations.uStrictShader) gl.uniform1f(programInfo[0].uniformLocations.uStrictShader, rad.strictShader ? 1.0 : 0.0);
 			if (programInfo[0].uniformLocations.applySnapFilter) gl.uniform1f(programInfo[0].uniformLocations.applySnapFilter, stageLightsOn ? 0.0 : 1.0);
 			if (programInfo[0].uniformLocations.uBraking) gl.uniform1f(programInfo[0].uniformLocations.uBraking, rad.isBraking ? 1.0 : 0.0);
+			if (programInfo[0].uniformLocations.uForceRedBrakes) {
+				gl.uniform1f(programInfo[0].uniformLocations.uForceRedBrakes, forceRedBrakeLights ? 1.0 : 0.0);
+			}
+			// --- PASS THE UNLIT FLAG TO THE OUTLINES ---
+			if (programInfo[0].uniformLocations.uUnlit) {
+				var isUnlit = (rad.ownshade || forceUnlit) ? 1.0 : 0.0;
+				gl.uniform1f(programInfo[0].uniformLocations.uUnlit, isUnlit);
+			}
+			
+			// --- MISSING LINK: BIND THE SHADOW MAPS FOR PROGRAM 0 ---
+			// Because Program 0 activates at the bottom of the function, it needs its own explicit bindings!
+			if (programInfo[0].uniformLocations.uEnableShadows) {
+				gl.uniform1f(programInfo[0].uniformLocations.uEnableShadows, shadowsActive ? 1.0 : 0.0);
+			}
+			if (shadowsActive) {
+				if (programInfo[0].uniformLocations.uLightSpaceMatrixNear) gl.uniformMatrix4fv(programInfo[0].uniformLocations.uLightSpaceMatrixNear, false, window.uLightSpaceMatrixNear);
+				if (programInfo[0].uniformLocations.uLightSpaceMatrixFar) gl.uniformMatrix4fv(programInfo[0].uniformLocations.uLightSpaceMatrixFar, false, window.uLightSpaceMatrixFar);
+				if (programInfo[0].uniformLocations.uCamPos) gl.uniform3f(programInfo[0].uniformLocations.uCamPos, camx, camy, camz);
+				if (programInfo[0].uniformLocations.uShadowDarkness) gl.uniform1f(programInfo[0].uniformLocations.uShadowDarkness, window.shadowDarkness);
+				if (programInfo[0].uniformLocations.uShadowTexelNear) gl.uniform1f(programInfo[0].uniformLocations.uShadowTexelNear, texelDepthNear);
+				if (programInfo[0].uniformLocations.uShadowTexelFar) gl.uniform1f(programInfo[0].uniformLocations.uShadowTexelFar, texelDepthFar);
+				
+				gl.activeTexture(gl.TEXTURE1);
+				gl.bindTexture(gl.TEXTURE_2D, window.shadowMapNear);
+				if (programInfo[0].uniformLocations.uShadowMapNear) gl.uniform1i(programInfo[0].uniformLocations.uShadowMapNear, 1);
+				
+				gl.activeTexture(gl.TEXTURE2);
+				gl.bindTexture(gl.TEXTURE_2D, window.shadowMapFar);
+				if (programInfo[0].uniformLocations.uShadowMapFar) gl.uniform1i(programInfo[0].uniformLocations.uShadowMapFar, 2);
+			}
+			// --------------------------------------------------------
 			
 			// --- PERFECT NATIVE BRESENHAM LINES ---
 			// Remove the offset to guarantee a flawless 1-pixel-thick line 
@@ -2873,6 +3211,22 @@ function drawrad3D(rad, ox, oy, oz, omat) {
 			// the corners are left blank. We draw the exact same buffer as 1-pixel POINTS
 			// to instantly plug all the transparent holes, creating a perfectly continuous line!
 			//gl.drawElements(gl.POINTS, rad.edgeCount, gl.UNSIGNED_SHORT, 0);
+			if (window.useRaycastShadows && window.shadowMapNear && window.shadowMapFar) {
+				if (programInfo[0].uniformLocations.uLightSpaceMatrixNear) gl.uniformMatrix4fv(programInfo[0].uniformLocations.uLightSpaceMatrixNear, false, window.uLightSpaceMatrixNear);
+				if (programInfo[0].uniformLocations.uLightSpaceMatrixFar) gl.uniformMatrix4fv(programInfo[0].uniformLocations.uLightSpaceMatrixFar, false, window.uLightSpaceMatrixFar);
+				if (programInfo[0].uniformLocations.uCamPos) gl.uniform3f(programInfo[0].uniformLocations.uCamPos, camx, camy, camz);
+				if (programInfo[0].uniformLocations.uShadowDarkness) gl.uniform1f(programInfo[0].uniformLocations.uShadowDarkness, window.shadowDarkness);
+				if (programInfo[0].uniformLocations.uShadowTexelNear) gl.uniform1f(programInfo[0].uniformLocations.uShadowTexelNear, texelDepthNear);
+				if (programInfo[0].uniformLocations.uShadowTexelFar) gl.uniform1f(programInfo[0].uniformLocations.uShadowTexelFar, texelDepthFar);
+				
+				gl.activeTexture(gl.TEXTURE1);
+				gl.bindTexture(gl.TEXTURE_2D, window.shadowMapNear);
+				if (programInfo[0].uniformLocations.uShadowMapNear) gl.uniform1i(programInfo[0].uniformLocations.uShadowMapNear, 1);
+				
+				gl.activeTexture(gl.TEXTURE2);
+				gl.bindTexture(gl.TEXTURE_2D, window.shadowMapFar);
+				if (programInfo[0].uniformLocations.uShadowMapFar) gl.uniform1i(programInfo[0].uniformLocations.uShadowMapFar, 2);
+			}
 		}
 	}
 
@@ -2890,13 +3244,16 @@ function setworld(snapArr, fogcArr, ldx, ldy, ldz, fogD) {
 		var fsSource = [];
 
 		// Custom Outlines Shader (Program 0)
+		// Custom Outlines Shader (Program 0)
 		vsSource[0] = `
 			attribute vec4 aVertexPosition; 
 			attribute vec4 aVertexColor; 
 			attribute vec3 aVertexNormal; 
+			
 			uniform mat4 uModelViewMatrix; 
 			uniform mat4 uProjectionMatrix; 
 			uniform mat4 uNormalMatrix; 
+			
 			uniform float uLastCheckRemaining; 
 			uniform float uTime; 
 			uniform float uAutoFlip; 
@@ -2907,11 +3264,24 @@ function setworld(snapArr, fogcArr, ldx, ldy, ldz, fogD) {
 			
 			uniform float applySnapFilter; 
 			uniform float uBraking; 
+			uniform float uForceRedBrakes; 
 			
-			uniform vec2 uLineOffset; // THE SHIFT UNIFORM
+			uniform vec2 uLineOffset; 
+			uniform float uUnlit;
+			
+			// --- CASCADED SHADOW MAP VARIABLES ---
+			uniform mat4 uLightSpaceMatrixNear;
+			uniform mat4 uLightSpaceMatrixFar;
+			uniform vec3 uCamPos;
+			varying vec4 vFragPosLightSpaceNear;
+			varying vec4 vFragPosLightSpaceFar;
+			varying float vNdotL;
+			// -------------------------------------
 
 			varying lowp vec4 vColor; 
 			varying vec3 v_posf; 
+			varying float vIgnoreShadow;
+			
 			void main(void) { 
 				vec4 localPos = aVertexPosition;
 				vec3 localNorm = aVertexNormal;
@@ -2927,6 +3297,12 @@ function setworld(snapArr, fogcArr, ldx, ldy, ldz, fogD) {
 				vec4 viewPos = uModelViewMatrix * localPos;
 				v_posf = viewPos.xyz; 
 				
+				// --- SHADOW MAP COORD CALCULATION (EXACT WORLD POS, NO OFFSET) ---
+				vec3 worldPos = v_posf + uCamPos;
+				vFragPosLightSpaceNear = uLightSpaceMatrixNear * vec4(worldPos, 1.0);
+				vFragPosLightSpaceFar  = uLightSpaceMatrixFar  * vec4(worldPos, 1.0);
+				// ------------------------------------
+				
 				float normalLength = length(localNorm);
 				bool isDecal = (normalLength > 1.5);
 				bool isHeadlight = (normalLength > 2.5 && normalLength < 3.5);
@@ -2935,48 +3311,40 @@ function setworld(snapArr, fogcArr, ldx, ldy, ldz, fogD) {
 				bool isGr18 = (normalLength > 17.5 && normalLength < 18.5);
 				bool isLight = isHeadlight || isBrakeLight;
 				
-				// --- EXACT PHYSICAL DEPTH NUDGE ---
-				// Regular outlines get 0.05, but Light/Decal outlines get 0.20 
-				// so they sit on top of the 0.15 depth nudge from the main shader!
 				gl_Position = uProjectionMatrix * viewPos;
-				float dist = length(viewPos.xyz);
 				float nudgeDist = isDecal ? 0.12 : 0.12;
-				gl_Position.z -= nudgeDist;
+				gl_Position.z -= (nudgeDist);
 				
-				// Native Bresenham Screen Shift (If you still use it)
 				gl_Position.xy += uLineOffset * gl_Position.w;
-				
-				// Perfectly plugs the 1-pixel holes on the corners!
 				gl_PointSize = 1.0;
 				
 				if (isGr13 && uLastCheckRemaining < 0.5) gl_Position = vec4(0.0, 0.0, 0.0, 0.0);
 				
-				vec3 rawNormal = localNorm;
-				if (normalLength > 0.1) rawNormal = localNorm / normalLength;
-				
+				vec3 rawNormal = (normalLength > 0.001) ? (localNorm / normalLength) : vec3(0.0, 1.0, 0.0);
 				vec3 transformedNormal = normalize((uNormalMatrix * vec4(rawNormal, 0.0)).xyz); 
-				if (uStrictShader < 0.5) {
+				if (uStrictShader < 0.5 && length(v_posf) > 0.001) {
 					if (dot(transformedNormal, normalize(v_posf)) > 0.0) {
 						transformedNormal = -transformedNormal;
 					}
 				}
+				vNdotL = dot(transformedNormal, normalize(uDirLightVec));
 				
-				// --- SPLIT LIGHTING CURVES ---
 				float minLight = (uUsesSpecialLighting > 0.5) ? 0.60 : 0.45;
 				float maxLight = (uUsesSpecialLighting > 0.5) ? 1.00 : 0.90;
-				float f1;
-				
-				if (uStrictShader > 0.5) {
-					float sunIntensity = max(dot(transformedNormal.xyz, uDirLightVec), 0.0);
-					f1 = mix(minLight, maxLight, sunIntensity);
-				} else {
-					f1 = clamp(transformedNormal.y + 0.08, minLight, maxLight);
-				}
-				// -----------------------------
+				float curve = smoothstep(0.52, 1.0, transformedNormal.y); 
+				float f1 = mix(minLight, maxLight, curve);
 				
 				vec3 finalColor = aVertexColor.rgb;
+				
+				if (isBrakeLight && uForceRedBrakes > 0.5) {
+					if (applySnapFilter < 0.5 || uBraking > 0.5) {
+						finalColor = vec3(0.60, 0.0, 0.0); 
+					}
+				}
+				
 				float lightIntensity = 0.0;
 				bool activeLight = false;
+				float ignoreShadow = 0.0;
 				
 				if (isHeadlight) {
 					lightIntensity = 1.0 - applySnapFilter;
@@ -2987,16 +3355,20 @@ function setworld(snapArr, fogcArr, ldx, ldy, ldz, fogD) {
 					activeLight = (lightIntensity > 0.0);
 				}
 				
-				// If it's glowing, bypass atmospheric darkening AND bypass standard shading!
 				if (activeLight) {
 					f1 = 1.0;
 					finalColor = finalColor * lightIntensity;
-				} else {
+					ignoreShadow = 1.0;
+				} else if (uUnlit < 0.5) {
 					float factor = isLight ? applySnapFilter : 1.0;
 					finalColor = clamp(finalColor + finalColor * (uSnap * factor), 0.0, 1.0);
 				}
 				
-				vColor = vec4(finalColor * f1, aVertexColor.a); 
+				if (uUnlit > 0.5) {
+					f1 = 1.0;
+				}
+				
+				vColor = vec4(finalColor * f1, aVertexColor.a);
 				
 				if (isGr18) {
 					float flicker = mod(floor(uTime * 5.0), 4.0);
@@ -3005,13 +3377,185 @@ function setworld(snapArr, fogcArr, ldx, ldy, ldz, fogD) {
 					else if (flicker == 2.0) glowColor = vec3(0.0, 0.2, 0.8);
 					else if (flicker == 3.0) glowColor = vec3(0.8, 0.9, 1.0);
 					vColor = vec4(glowColor, 1.0);
+					ignoreShadow = 1.0;
 				}
+				vIgnoreShadow = ignoreShadow;
 			}`;
 		
-		fsSource[0] = `precision mediump float; varying vec3 v_posf; varying lowp vec4 vColor; uniform float uDisableFog; uniform vec4 u_fogColor; uniform float u_fogNear; uniform float u_fogFar; void main(void) { float abx=abs(v_posf.x); float aby=abs(v_posf.y); float abz=abs(v_posf.z); float fct=(abs(abx-abz)/(abx+abz)); float mav=((abx+abz)/(2.0-fct)); float fogDistance=((mav+(mav*(1.0-fct)*0.414))+(aby*0.5)); float fogAmount = smoothstep(u_fogNear, u_fogFar, fogDistance) * (1.0 - uDisableFog); gl_FragColor = mix(vColor, u_fogColor, fogAmount); }`;
-		vsSource[1] = `attribute vec4 aVertexPosition; attribute vec3 aVertexNormal; attribute vec2 aTextureCoord; uniform mat4 uNormalMatrix; uniform mat4 uModelViewMatrix; uniform mat4 uProjectionMatrix; uniform vec3 uAmbientLight; uniform vec3 uDirLightColor; uniform vec3 uDirLightVec; varying highp vec2 vTextureCoord; varying highp vec3 vLighting; varying vec3 v_posf; void main(void) { gl_Position = uProjectionMatrix * uModelViewMatrix * aVertexPosition; vTextureCoord = aTextureCoord; highp vec4 transformedNormal = uNormalMatrix * vec4(aVertexNormal, 1.0); highp float directional = max(dot(transformedNormal.xyz, uDirLightVec), 0.0); vLighting = uAmbientLight + (uDirLightColor * directional); v_posf = (uModelViewMatrix * aVertexPosition).xyz; }`;
-		fsSource[1] = `precision mediump float;varying highp vec2 vTextureCoord; varying highp vec3 vLighting; varying vec3 v_posf; uniform sampler2D uSampler; uniform vec4 u_fogColor; uniform float u_fogNear; uniform float u_fogFar; void main(void) { highp vec4 texelColor = texture2D(uSampler, vTextureCoord); float abx=abs(v_posf.x); float aby=abs(v_posf.y); float abz=abs(v_posf.z); float fct=(abs(abx-abz)/(abx+abz)); float mav=((abx+abz)/(2.0-fct)); float fogDistance=((mav+(mav*(1.0-fct)*0.414))+(aby*0.5)); float fogAmount = smoothstep(u_fogNear, u_fogFar, fogDistance); highp vec4 color=vec4(texelColor.rgb * vLighting, texelColor.a); gl_FragColor = mix(color, u_fogColor, fogAmount); }`;
-		vsSource[2] = `attribute vec4 aVertexPosition; attribute vec2 aTextureCoord; uniform mat4 uModelViewMatrix; uniform mat4 uProjectionMatrix; uniform vec3 uAmbientLight; varying highp vec2 vTextureCoord; varying highp vec3 vLighting; varying vec3 v_posf;void main(void) { gl_Position = uProjectionMatrix * uModelViewMatrix * aVertexPosition; vTextureCoord = aTextureCoord; vLighting = uAmbientLight; v_posf = (uModelViewMatrix * aVertexPosition).xyz; }`;
+		fsSource[0] = `
+			#ifdef GL_FRAGMENT_PRECISION_HIGH
+			precision highp float;
+			#else
+			precision mediump float;
+			#endif
+			varying vec3 v_posf; varying lowp vec4 vColor; 
+			uniform float uDisableFog; uniform vec4 u_fogColor; uniform float u_fogNear; uniform float u_fogFar;
+			uniform float uShadowDarkness;
+			
+			// --- CASCADED SHADOW MAP VARIABLES ---
+			uniform sampler2D uShadowMapNear;
+			uniform sampler2D uShadowMapFar;
+			uniform float uShadowTexelNear;
+			uniform float uShadowTexelFar;
+			varying vec4 vFragPosLightSpaceNear;
+			varying vec4 vFragPosLightSpaceFar;
+			varying float vNdotL;
+			varying float vIgnoreShadow;
+			uniform float uEnableShadows;
+
+			void main(void) { 
+				float abx=abs(v_posf.x); float aby=abs(v_posf.y); float abz=abs(v_posf.z); 
+				float fct=(abs(abx-abz)/(abx+abz)); float mav=((abx+abz)/(2.0-fct)); 
+				float fogDistance=((mav+(mav*(1.0-fct)*0.414))+(aby*0.5)); 
+				float fogAmount = smoothstep(u_fogNear, u_fogFar, fogDistance) * (1.0 - uDisableFog); 
+				
+				float shadow = 0.0;
+				if (uEnableShadows > 0.5) {
+				if (vNdotL < -0.10) {
+					shadow = 1.0;
+				} else if (vNdotL > 0.10) {
+					float cosTheta = clamp(vNdotL, 0.10, 1.0);
+					float tanTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta)) / cosTheta;
+
+					vec3 projNear = vFragPosLightSpaceNear.xyz / vFragPosLightSpaceNear.w;
+					projNear = projNear * 0.5 + 0.5; 
+					
+					if (projNear.z >= 0.0 && projNear.z <= 1.0 && projNear.x >= 0.05 && projNear.x <= 0.95 && projNear.y >= 0.05 && projNear.y <= 0.95) {
+						float closestDepth = texture2D(uShadowMapNear, projNear.xy).r;
+						float biasNear = uShadowTexelNear * (0.25 + 1.20 * tanTheta);
+						if (projNear.z - biasNear > closestDepth) shadow = 1.0; 
+					} else {
+						vec3 projFar = vFragPosLightSpaceFar.xyz / vFragPosLightSpaceFar.w;
+						projFar = projFar * 0.5 + 0.5; 
+						if (projFar.z >= 0.0 && projFar.z <= 1.0 && projFar.x >= 0.0 && projFar.x <= 1.0 && projFar.y >= 0.0 && projFar.y <= 1.0) {
+							float closestDepth = texture2D(uShadowMapFar, projFar.xy).r;
+							float biasFar = uShadowTexelFar * (0.25 + 1.20 * tanTheta);
+							if (projFar.z - biasFar > closestDepth) shadow = 1.0; 
+						}
+					}
+				}
+				}
+				
+				vec4 finalOutput = mix(vColor, u_fogColor, fogAmount);
+				if (shadow > 0.5 && vIgnoreShadow < 0.5) finalOutput.rgb *= uShadowDarkness;
+				gl_FragColor = finalOutput;
+			}`;
+
+		vsSource[1] = `
+			attribute vec4 aVertexPosition; attribute vec3 aVertexNormal; attribute vec2 aTextureCoord; 
+			uniform mat4 uNormalMatrix; uniform mat4 uModelViewMatrix; uniform mat4 uProjectionMatrix; 
+			uniform vec3 uAmbientLight; uniform vec3 uDirLightColor; uniform vec3 uDirLightVec; 
+			
+			// --- CASCADED SHADOW MAP VARIABLES ---
+			uniform vec3 uCamPos;
+			uniform mat4 uLightSpaceMatrixNear;
+			uniform mat4 uLightSpaceMatrixFar;
+			varying vec4 vFragPosLightSpaceNear;
+			varying vec4 vFragPosLightSpaceFar;
+			varying float vNdotL;
+			// -------------------------------------
+
+			varying highp vec2 vTextureCoord; varying highp vec3 vLighting; varying vec3 v_posf; 
+			void main(void) { 
+				gl_Position = uProjectionMatrix * uModelViewMatrix * aVertexPosition; 
+				vTextureCoord = aTextureCoord; 
+				highp vec3 transformedNormal = normalize((uNormalMatrix * vec4(aVertexNormal, 0.0)).xyz); 
+				highp vec3 lightDir = normalize(uDirLightVec);
+				highp float directional = max(dot(transformedNormal, lightDir), 0.0); 
+				vLighting = uAmbientLight + (uDirLightColor * directional); 
+				vNdotL = dot(transformedNormal, lightDir);
+				v_posf = (uModelViewMatrix * aVertexPosition).xyz; 
+				
+				vec3 worldPos = v_posf + uCamPos;
+				vFragPosLightSpaceNear = uLightSpaceMatrixNear * vec4(worldPos, 1.0);
+				vFragPosLightSpaceFar  = uLightSpaceMatrixFar  * vec4(worldPos, 1.0);
+			}`;
+			
+		fsSource[1] = `
+			#ifdef GL_FRAGMENT_PRECISION_HIGH
+			precision highp float;
+			#else
+			precision mediump float;
+			#endif
+			varying highp vec2 vTextureCoord; varying highp vec3 vLighting; varying vec3 v_posf; 
+			uniform sampler2D uSampler; uniform vec4 u_fogColor; uniform float u_fogNear; uniform float u_fogFar; 
+			
+			uniform sampler2D uShadowMapNear;
+			uniform sampler2D uShadowMapFar;
+			uniform float uShadowTexelNear;
+			uniform float uShadowTexelFar;
+			varying vec4 vFragPosLightSpaceNear;
+			varying vec4 vFragPosLightSpaceFar;
+			varying float vNdotL;
+			uniform float uShadowDarkness;
+			uniform float uEnableShadows;
+
+			void main(void) { 
+				highp vec4 texelColor = texture2D(uSampler, vTextureCoord); 
+				float abx=abs(v_posf.x); float aby=abs(v_posf.y); float abz=abs(v_posf.z); 
+				float fct=(abs(abx-abz)/(abx+abz)); float mav=((abx+abz)/(2.0-fct)); 
+				float fogDistance=((mav+(mav*(1.0-fct)*0.414))+(aby*0.5)); 
+				float fogAmount = smoothstep(u_fogNear, u_fogFar, fogDistance); 
+				
+				// --- RAYCAST SHADOW CHECK ---
+				float shadow = 0.0;
+				if (uEnableShadows > 0.5) {
+				if (vNdotL < -0.10) {
+					shadow = 1.0;
+				} else if (vNdotL > 0.10) {
+					float cosTheta = clamp(vNdotL, 0.10, 1.0);
+					float tanTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta)) / cosTheta;
+
+					vec3 projNear = vFragPosLightSpaceNear.xyz / vFragPosLightSpaceNear.w;
+					projNear = projNear * 0.5 + 0.5; 
+					
+					if (projNear.z >= 0.0 && projNear.z <= 1.0 && projNear.x >= 0.05 && projNear.x <= 0.95 && projNear.y >= 0.05 && projNear.y <= 0.95) {
+						float closestDepth = texture2D(uShadowMapNear, projNear.xy).r;
+						float biasNear = uShadowTexelNear * (0.25 + 1.20 * tanTheta);
+						if (projNear.z - biasNear > closestDepth) shadow = 1.0; 
+					} else {
+						vec3 projFar = vFragPosLightSpaceFar.xyz / vFragPosLightSpaceFar.w;
+						projFar = projFar * 0.5 + 0.5; 
+						if (projFar.z >= 0.0 && projFar.z <= 1.0 && projFar.x >= 0.0 && projFar.x <= 1.0 && projFar.y >= 0.0 && projFar.y <= 1.0) {
+							float closestDepth = texture2D(uShadowMapFar, projFar.xy).r;
+							float biasFar = uShadowTexelFar * (0.25 + 1.20 * tanTheta);
+							if (projFar.z - biasFar > closestDepth) shadow = 1.0; 
+						}
+					}
+				}
+				}
+				
+				highp vec4 color=vec4(texelColor.rgb * vLighting, texelColor.a); 
+				vec4 finalOutput = mix(color, u_fogColor, fogAmount); 
+				if (shadow > 0.5) finalOutput.rgb *= uShadowDarkness; 
+				gl_FragColor = finalOutput;
+			}`;
+		vsSource[2] = `
+			attribute vec4 aVertexPosition; attribute vec2 aTextureCoord; 
+			uniform mat4 uModelViewMatrix; uniform mat4 uProjectionMatrix; uniform vec3 uAmbientLight; 
+			
+			// --- CASCADED SHADOW MAP VARIABLES ---
+			uniform vec3 uCamPos;
+			uniform mat4 uLightSpaceMatrixNear;
+			uniform mat4 uLightSpaceMatrixFar;
+			varying vec4 vFragPosLightSpaceNear;
+			varying vec4 vFragPosLightSpaceFar;
+			varying float vNdotL;
+			// -------------------------------------
+
+			varying highp vec2 vTextureCoord; varying highp vec3 vLighting; varying vec3 v_posf;
+			void main(void) { 
+				gl_Position = uProjectionMatrix * uModelViewMatrix * aVertexPosition; 
+				vTextureCoord = aTextureCoord; 
+				vLighting = uAmbientLight; 
+				vNdotL = 1.0;
+				v_posf = (uModelViewMatrix * aVertexPosition).xyz; 
+				
+				vec3 worldPos = v_posf + uCamPos;
+				
+				vFragPosLightSpaceNear = uLightSpaceMatrixNear * vec4(worldPos, 1.0);
+				vFragPosLightSpaceFar  = uLightSpaceMatrixFar  * vec4(worldPos, 1.0);
+			}`;
 		fsSource[2] = fsSource[1];
 		vsSource[3] = vsSource[2];
 		fsSource[3] = fsSource[1];
@@ -3023,27 +3567,42 @@ function setworld(snapArr, fogcArr, ldx, ldy, ldz, fogD) {
 			attribute vec4 aVertexPosition; 
 			attribute vec4 aVertexColor; 
 			attribute vec3 aVertexNormal; 
+			
 			uniform mat4 uModelViewMatrix; 
 			uniform mat4 uProjectionMatrix; 
 			uniform mat4 uNormalMatrix; 
 			uniform float applySnapFilter; 
 			uniform float uBraking; 
+			uniform float uForceRedBrakes;
 			uniform float uLastCheckRemaining; 
 			uniform float uUnlit;
 			uniform float uAutoFlip; 
+			uniform float uTime;
 			
 			uniform vec3 uSnap;
 			uniform float uEnvBlendMode;
 			uniform float uUsesSpecialLighting;
 			uniform float uStrictShader;
+			uniform vec3 uDirLightVec;
+			
 			uniform vec3 uSkyColor;
 			uniform vec3 uFogColor;
 			uniform vec3 uGroundColor;
 			uniform vec3 uPolysColor;
 			uniform vec3 uCloudColor;
+			
+			// --- SHADOW MAP VARIABLES ---
+			uniform vec3 uCamPos;
+			uniform mat4 uLightSpaceMatrixNear;
+			uniform mat4 uLightSpaceMatrixFar;
+			varying vec4 vFragPosLightSpaceNear;
+			varying vec4 vFragPosLightSpaceFar;
+			varying float vNdotL;
+			// ----------------------------
 
 			varying lowp vec4 vColor; 
 			varying vec3 v_posf; 
+			varying float vIgnoreShadow;
 			
 			void main(void) { 
 				vec4 localPos = aVertexPosition;
@@ -3059,70 +3618,70 @@ function setworld(snapArr, fogcArr, ldx, ldy, ldz, fogD) {
 				}
 
 				vec4 viewPos = uModelViewMatrix * localPos;
-			v_posf = viewPos.xyz; 
+				v_posf = viewPos.xyz; 
 				
 				float normalLength = length(localNorm);
 				bool isDecal = (normalLength > 1.5);
 				bool isHeadlight = (normalLength > 2.5 && normalLength < 3.5);
 				bool isBrakeLight = (normalLength > 3.5 && normalLength < 4.5);
 				bool isGr13 = (normalLength > 12.5 && normalLength < 13.5);
+				bool isGr18 = (normalLength > 17.5 && normalLength < 18.5);
 				bool isLight = isHeadlight || isBrakeLight;
 				
-				// --- EXACT PHYSICAL DEPTH NUDGE ---
-			// Pulls decals exactly 0.15 physical units toward the camera lens
-			
-			gl_Position = uProjectionMatrix * viewPos;
-			if (isDecal) {
-				gl_Position.z -= 0.1;
-			}
+				vec3 rawNormal = (normalLength > 0.001) ? (localNorm / normalLength) : vec3(0.0, 1.0, 0.0);
+				vec3 transformedNormal = normalize((uNormalMatrix * vec4(rawNormal, 0.0)).xyz); 
+				if (uStrictShader < 0.5 && length(v_posf) > 0.001 && dot(transformedNormal, normalize(v_posf)) > 0.0) {
+					transformedNormal = -transformedNormal;
+				}
+				vNdotL = dot(transformedNormal, normalize(uDirLightVec));
+
+				// --- SHADOW MAP COORD CALCULATION (EXACT WORLD POS, NO OFFSET) ---
+				vec3 worldPos = v_posf + uCamPos;
+				vFragPosLightSpaceNear = uLightSpaceMatrixNear * vec4(worldPos, 1.0);
+				vFragPosLightSpaceFar  = uLightSpaceMatrixFar  * vec4(worldPos, 1.0);
+				// -------------------------------------------------------
+
+				gl_Position = uProjectionMatrix * viewPos; 
+				
+				if (isDecal) {
+					gl_Position.z -= 0.082; 
+				}
 				
 				if (isGr13 && uLastCheckRemaining < 0.5) gl_Position = vec4(0.0, 0.0, 0.0, 0.0);
 				
-				vec3 rawNormal = localNorm;
-				if (normalLength > 0.1) rawNormal = localNorm / normalLength;
-				vec3 transformedNormal = normalize((uNormalMatrix * vec4(rawNormal, 0.0)).xyz); 
-			
-			// If strictshader() is NOT applied, use the legacy double-sided flipping
-			if (uStrictShader < 0.5) {
-				if (dot(transformedNormal, normalize(v_posf)) > 0.0) {
-					transformedNormal = -transformedNormal;
-				}
-			}
-				//if (isDecal) gl_Position.z -= 0.00001 * gl_Position.w; 
-				
 				float minLight = (uUsesSpecialLighting > 0.5) ? 0.60 : 0.37;
 				float maxLight = (uUsesSpecialLighting > 0.5) ? 1.00 : 0.88;
-				// smoothstep( lower_edge, upper_edge, value ) creates a beautiful S-curve!
-float curve = smoothstep(0.52, 1.0, transformedNormal.y); 
-
-// mix( min_brightness, max_brightness, curve )
-float f1 = mix(minLight, maxLight, curve);
-				vec3 finalColor = aVertexColor.rgb;
+				float curve = smoothstep(0.52, 1.0, transformedNormal.y); 
+				float f1 = mix(minLight, maxLight, curve);
 				
-				// --- PROCEDURAL ENVIRONMENT LIVE COLOR MIXING ---
-				if (uEnvBlendMode == 1.0) { // Skybox Wedge
-					// aVertexColor.rgb = Independent Sky Darkening Multipliers (R, G, B)
-					// aVertexNormal.x = Fog Weight | aVertexNormal.y = Ground Weight
+				vec3 finalColor = aVertexColor.rgb;
+				float finalAlpha = (uEnvBlendMode > 0.5 && uEnvBlendMode != 5.0) ? 1.0 : aVertexColor.a;
+				
+				if (uEnvBlendMode == 1.0) { 
 					finalColor = (aVertexColor.rgb * uSkyColor) + (aVertexNormal.x * uFogColor) + (aVertexNormal.y * uGroundColor);
-				} else if (uEnvBlendMode == 2.0) { // Ground Polys
+				} else if (uEnvBlendMode == 2.0) { 
 					finalColor = aVertexColor.r * uPolysColor + aVertexColor.g * uGroundColor;
-				} else if (uEnvBlendMode == 3.0) { // Clouds
+				} else if (uEnvBlendMode == 3.0) { 
 					finalColor = aVertexColor.rgb * uCloudColor;
-				} else if (uEnvBlendMode == 4.0) { // Mountains
-					vec3 mountainRaw = aVertexColor.rgb * (1.0 + uSnap); // Apply atmospheric snap
+				} else if (uEnvBlendMode == 4.0) { 
+					vec3 mountainRaw = aVertexColor.rgb * (1.0 + uSnap); 
 					finalColor = mix(mountainRaw, uGroundColor, aVertexColor.a);
 				}
-				// ------------------------------------------------
 
-				bool isGlass = (aVertexColor.a < 0.95);
-				// --- JAVA NFM DYNAMIC GLASS COLOR ---
-				// If it is a Car or Stage Piece, and it has transparency, replace the 
-				// statically baked color with the live Sky Color!
+				bool isGlass = (finalAlpha < 0.95);
 				if (isGlass && uEnvBlendMode == 0.0) {
 					finalColor = uSkyColor;
 				}
+
+				if (isBrakeLight && uForceRedBrakes > 0.5) {
+					if (applySnapFilter < 0.5 || uBraking > 0.5) {
+						finalColor = vec3(1.0, 0.0, 0.0); 
+					}
+				}
+
 				float lightIntensity = 0.0;
 				bool activeLight = false;
+				float ignoreShadow = 0.0;
 				
 				if (isHeadlight) {
 					lightIntensity = 1.0 - applySnapFilter;
@@ -3136,6 +3695,7 @@ float f1 = mix(minLight, maxLight, curve);
 				if (activeLight) {
 					f1 = 1.0;
 					finalColor = finalColor * lightIntensity;
+					ignoreShadow = 1.0;
 				} else if (uUnlit < 0.5 && uEnvBlendMode == 0.0) { 
 					if (!isGlass) {
 						float factor = isLight ? applySnapFilter : 1.0;
@@ -3143,34 +3703,143 @@ float f1 = mix(minLight, maxLight, curve);
 					}
 				}
 
-				if (uUnlit > 0.5) f1 = 1.0;
-				vColor = vec4(finalColor * f1, aVertexColor.a); 
+				if (uUnlit > 0.5) {
+					f1 = 1.0;
+				}
+				vColor = vec4(finalColor * f1, finalAlpha); 
+				vIgnoreShadow = ignoreShadow;
 			}`;
 		
 		fsSource[5] = `
-			precision highp float; 
+			#ifdef GL_FRAGMENT_PRECISION_HIGH
+			precision highp float;
+			#else
+			precision mediump float;
+			#endif
 			varying vec3 v_posf; 
 			varying lowp vec4 vColor; 
-			uniform float uDisableFog;
-			uniform vec4 u_fogColor;
-			uniform float u_fogNear;
+			
+			uniform float uDisableFog; 
+			uniform vec4 u_fogColor; 
+			uniform float u_fogNear; 
 			uniform float u_fogFar; 
+			uniform float uEnvBlendMode;
+			
+			uniform sampler2D uShadowMapNear;
+			uniform sampler2D uShadowMapFar;
+			uniform float uShadowTexelNear;
+			uniform float uShadowTexelFar;
+			varying vec4 vFragPosLightSpaceNear;
+			varying vec4 vFragPosLightSpaceFar;
+			varying float vNdotL;
+			uniform float uShadowDarkness;
+			varying float vIgnoreShadow;
+			uniform float uEnableShadows;
+
 			void main(void) { 
-				float abx=abs(v_posf.x); 
-				float aby=abs(v_posf.y); 
-				float abz=abs(v_posf.z); 
-				float fct=(abs(abx-abz)/(abx+abz)); 
-				float mav=((abx+abz)/(2.0-fct)); 
+				float abx=abs(v_posf.x); float aby=abs(v_posf.y); float abz=abs(v_posf.z); 
+				float fct=(abs(abx-abz)/(abx+abz)); float mav=((abx+abz)/(2.0-fct)); 
 				float fogDistance=((mav+(mav*(1.0-fct)*0.414))+(aby*0.5)); 
-				float fogAmount = smoothstep(u_fogNear, u_fogFar, fogDistance);
-				if (uDisableFog > 0.5) fogAmount = 0.0;
-				gl_FragColor = mix(vColor, u_fogColor, fogAmount); 
+				float fogAmount = smoothstep(u_fogNear, u_fogFar, fogDistance); 
+				if (uDisableFog > 0.5) fogAmount = 0.0; 
+				
+				// --- RAYCAST SHADOW CHECK ---
+				float shadow = 0.0;
+				if (uEnableShadows > 0.5) {
+				if (vNdotL < -0.10) {
+					// Back-facing to the sun -> cleanly shaded (no self-shadow stripes)
+					shadow = 1.0;
+				} else if (vNdotL > 0.10) {
+					// Sun-facing -> test shadow map with exact per-cascade slope-scaled bias
+					float cosTheta = clamp(vNdotL, 0.10, 1.0);
+					float tanTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta)) / cosTheta;
+
+					vec3 projNear = vFragPosLightSpaceNear.xyz / vFragPosLightSpaceNear.w;
+					projNear = projNear * 0.5 + 0.5; 
+					
+					if (projNear.z >= 0.0 && projNear.z <= 1.0 && projNear.x >= 0.05 && projNear.x <= 0.95 && projNear.y >= 0.05 && projNear.y <= 0.95) {
+						float closestDepth = texture2D(uShadowMapNear, projNear.xy).r;
+						float biasNear = uShadowTexelNear * (0.25 + 1.20 * tanTheta);
+						if (projNear.z - biasNear > closestDepth) shadow = 1.0; 
+					} else {
+						vec3 projFar = vFragPosLightSpaceFar.xyz / vFragPosLightSpaceFar.w;
+						projFar = projFar * 0.5 + 0.5; 
+						if (projFar.z >= 0.0 && projFar.z <= 1.0 && projFar.x >= 0.0 && projFar.x <= 1.0 && projFar.y >= 0.0 && projFar.y <= 1.0) {
+							float closestDepth = texture2D(uShadowMapFar, projFar.xy).r;
+							float biasFar = uShadowTexelFar * (0.25 + 1.20 * tanTheta);
+							if (projFar.z - biasFar > closestDepth) shadow = 1.0; 
+						}
+					}
+				}
+				}
+				
+				vec4 finalOutput = mix(vColor, u_fogColor, fogAmount); 
+				bool receivesShadows = (uEnvBlendMode == 0.0 || uEnvBlendMode == 2.0);
+				if (receivesShadows && shadow > 0.5 && vIgnoreShadow < 0.5) { 
+					finalOutput.rgb *= uShadowDarkness; 
+				}
+				gl_FragColor = finalOutput; 
 			}`;
 
 		vsSource[6] = `attribute vec4 aVertexPosition; attribute vec4 aVertexColor; attribute vec3 aVertexNormal; uniform mat4 uModelViewMatrix; uniform mat4 uProjectionMatrix; uniform vec3 uCamPos; uniform vec3 uCarPos; varying lowp vec4 vColor; void main(void) { gl_Position = uProjectionMatrix * uModelViewMatrix * aVertexPosition; vec3 worldPos = (uModelViewMatrix * aVertexPosition).xyz + uCamPos; vec3 worldNormal = (uModelViewMatrix * vec4(aVertexNormal, 0.0)).xyz; vec3 toCar = uCarPos - worldPos; float d = dot(worldNormal, toCar); gl_Position.z -= 0.0001 * gl_Position.w; if (d < 0.0) { gl_Position = vec4(0.0, 0.0, 0.0, 0.0); } vColor = aVertexColor; }`;
 		fsSource[6] = `precision mediump float; varying lowp vec4 vColor; void main(void) { gl_FragColor = vColor; }`;
+		// --- PROGRAM 7: 2D SCROLLING BACKGROUND ---
+		vsSource[7] = `
+			attribute vec2 aVertexPosition;
+			uniform float uScrollX;
+			varying vec2 vTexCoord;
+			void main(void) {
+				gl_Position = vec4(aVertexPosition, 0.99, 1.0); 
+				// Removed fract() from here so the raw coordinates flow continuously!
+				vTexCoord = vec2((aVertexPosition.x + 1.0) / 2.0 + uScrollX, (1.0 - aVertexPosition.y) / 2.0);
+			}`;
+		
+		fsSource[7] = `
+			precision mediump float;
+			varying vec2 vTexCoord;
+			uniform sampler2D uSampler;
+			uniform vec3 uSkyColor;
+			uniform vec3 uSnap;
+			uniform vec3 uCustomTint;
+			void main(void) {
+				// FIX: Moved fract() here! The GPU now evaluates the wrap on every single pixel!
+				vec2 loopedUV = vec2(fract(vTexCoord.x), vTexCoord.y);
+				vec4 texColor = texture2D(uSampler, loopedUV);
+				
+				vec3 envFilter = clamp(uSkyColor + (uSkyColor * uSnap), 0.0, 1.0);
+				gl_FragColor = vec4(texColor.rgb * envFilter * uCustomTint, texColor.a);
+			}`;
+			
+			// --- PROGRAM 8: SUN SHADOW BAKER ---
+		// This is extremely fast because it processes ZERO colors or textures!
+		// --- PROGRAM 8: SUN SHADOW BAKER ---
+		vsSource[8] = `
+			attribute vec4 aVertexPosition;
+			attribute vec3 aVertexNormal;
+			uniform mat4 uModelViewMatrix;
+			uniform mat4 uProjectionMatrix;
+			uniform float uLastCheckRemaining;
+			
+			void main(void) {
+				gl_Position = uProjectionMatrix * uModelViewMatrix * aVertexPosition;
+				
+				// --- FINISH TEXT SHADOW CULLING ---
+				float normalLength = length(aVertexNormal);
+				bool isGr13 = (normalLength > 12.5 && normalLength < 13.5);
+				if (isGr13 && uLastCheckRemaining < 0.5) {
+					gl_Position = vec4(0.0, 0.0, 0.0, 0.0);
+				}
+				// ----------------------------------
+			}`;
+		
+		fsSource[8] = `
+			precision mediump float;
+			void main(void) {
+				// The GPU writes to the Depth Texture automatically!
+				gl_FragColor = vec4(1.0);
+			}`;
 
-		for (var i = 0; i < 7; i++) {
+		for (var i = 0; i < 9; i++) {
 			var shaderProg = initShaderProgram(gl, vsSource[i], fsSource[i]);
 			programInfo[i] = {
 				program: shaderProg,
@@ -3210,7 +3879,21 @@ float f1 = mix(minLight, maxLight, curve);
 					uCarPos: gl.getUniformLocation(shaderProg, 'uCarPos'),
 					uUsesSpecialLighting: gl.getUniformLocation(shaderProg, 'uUsesSpecialLighting'),
 					uStrictShader: gl.getUniformLocation(shaderProg, 'uStrictShader'),
-					uLineOffset: gl.getUniformLocation(shaderProg, 'uLineOffset')
+					uLineOffset: gl.getUniformLocation(shaderProg, 'uLineOffset'),
+					uForceRedBrakes: gl.getUniformLocation(shaderProg, 'uForceRedBrakes'),
+					uScrollX: gl.getUniformLocation(shaderProg, 'uScrollX'),
+					uCustomTint: gl.getUniformLocation(shaderProg, 'uCustomTint'),
+					uLightSpaceMatrix: gl.getUniformLocation(shaderProg, 'uLightSpaceMatrix'),
+					uShadowMap: gl.getUniformLocation(shaderProg, 'uShadowMap'),
+					uLightSpaceMatrixNear: gl.getUniformLocation(shaderProg, 'uLightSpaceMatrixNear'),
+					uLightSpaceMatrixFar: gl.getUniformLocation(shaderProg, 'uLightSpaceMatrixFar'),
+					uShadowMapNear: gl.getUniformLocation(shaderProg, 'uShadowMapNear'),
+					uShadowMapFar: gl.getUniformLocation(shaderProg, 'uShadowMapFar'),
+					uShadowDarkness: gl.getUniformLocation(shaderProg, 'uShadowDarkness'),
+					uShadowTexelNear: gl.getUniformLocation(shaderProg, 'uShadowTexelNear'),
+					uShadowTexelFar: gl.getUniformLocation(shaderProg, 'uShadowTexelFar'),
+					uShadowDarkness: gl.getUniformLocation(shaderProg, 'uShadowDarkness'),
+					uEnableShadows: gl.getUniformLocation(shaderProg, 'uEnableShadows')
 				}
 			};
 		}
@@ -3307,7 +3990,9 @@ window.changeStageColors = function(grndC, polysC, skyC, fogC, cloudC, snapArr, 
 		if (locs.uGroundColor) gl.uniform3fv(locs.uGroundColor, grndArr);
 		if (locs.uPolysColor) gl.uniform3fv(locs.uPolysColor, polysArr);
 		if (locs.uCloudColor) gl.uniform3fv(locs.uCloudColor, cloudArr);
+		if (locs.uShadowDarkness) gl.uniform1f(locs.uShadowDarkness, window.shadowDarkness);
 	}
+	generateDynamicDust(sGrnd[0], sGrnd[1], sGrnd[2]);
 };
 
 function initShaderProgram(gl, vsSource, fsSource) {
@@ -3657,8 +4342,8 @@ function loaddata() {
 			for (var i = 0; i < 19; i++) {
 				if ((i == 1) || (i == 2) || (i == 7) || (i == 10) || (i == 11) || (i == 12) || (i == 13)) {
 					loadOldRad("data/3D/car" + i + ".rad", carobj[i], false, false);
-				} else if ((i == 0) || (i == 9) || (i == 14) || (i == 15) || (i == 16) || (i == 17) || (i == 18)) {
-					loadXRad("data/3D/car" + i + ".xrad", carobj[i], false, false);
+				} else if ((i == 0) ||(i == 6) || (i == 9) || (i == 14) || (i == 15) || (i == 16) || (i == 17) || (i == 18)) {
+					loadXRad("data/3D/car" + i + ".xrad", carobj[i], false, false, i);
 				} else {
 					loadrad3D("data/3D/car" + i + ".r3d", carobj[i]);
 				}
@@ -3700,13 +4385,14 @@ function loaddata() {
 					tireimg[i].src = "data/3D/textures/t" + i + ".png";
 				}
 			}
-			var defb = ["road", "froad", "twister2", "twister1", "turn", "offroad", "bumproad", "offturn", "nroad", "nturn", "roblend", "noblend", "rnblend", "roadend", "offroadend", "hpground", "ramp30", "cramp35", "dramp15", "dhilo15", "slide10", "takeoff", "sramp22", "offbump", "offramp", "sofframp", "halfpipe", "spikes", "rail", "thewall", "checkpoint", "fixpoint", "offcheckpoint", "sideoff", "bsideoff", "uprise", "riseroad", "sroad", "soffroad", "tside", "launchpad", /*takeoffb*/"takeoff", "speedramp", "offhill", "slider", "uphill", "roll1", "roll2", "roll3", "roll4", "roll5", "roll6", "opile1", "opile2", "aircheckpoint", "tree1", "tree2", "tree3", "tree4", "tree5", "tree6", "tree7", "tree8", "cac1", "cac2", "cac3"];
+			// Uses our global list instead of the old local defb array!
 			for (var i = 0; i < 66; i++) {
 				if (i != 40) {
-					var isCheckpoint = (defb[i] === "checkpoint" || defb[i] === "fixpoint" || defb[i] === "offcheckpoint" || defb[i] === "aircheckpoint");
-					//loadrad3D("data/3D/" + defb[i] + ".r3d", build[i]);
+					var pName = window.stagePieceNames[i];
+					var isCheckpoint = (pName === "checkpoint" || pName === "fixpoint" || pName === "offcheckpoint" || pName === "aircheckpoint");
+					//loadrad3D("data/3D/" + pName + ".r3d", build[i]);
 					//loadOldRad("data/3D/" + defb[i] + ".rad", build[i], true, isCheckpoint);
-					loadXRad("data/3D/" + defb[i] + ".xrad", build[i], true, isCheckpoint);
+					loadXRad("data/3D/" + pName + ".xrad", build[i], true, isCheckpoint);
 				}
 			}
 			loadrad3D("data/3D/sprite.r3d", sprite);
@@ -3782,6 +4468,20 @@ function loaddata() {
 			mainbg.onload = function () {
 				dataload += 402;
 			};
+			// --- LOAD CLASSIC SCROLLING BACKGROUND ---
+			var cBgImg = new Image();
+			cBgImg.onload = function() {
+				classicBgTexture = gl.createTexture();
+				gl.bindTexture(gl.TEXTURE_2D, classicBgTexture);
+				gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cBgImg);
+				// The magic REPEAT flag allows infinite seamless scrolling!
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+				classicBgLoaded = true;
+			};
+			cBgImg.src = classicBgImageSrc;
+			// -----------------------------------------
 			mainbg.src = "data/interface" + rdres + "/mainbg.png";
 			rider = new Image();
 			rider.onload = function () {
@@ -3894,6 +4594,24 @@ function loaddata() {
 			//
 			//removed this, perhaps a skymad leftover?
 			cartextures();
+			
+			// --- SYNC HARDCODED WHEELS & SHADOWS TO NEW CENTERS ---
+			for(var i = 0; i < 19; i++) {
+				// Kill the manual shadow adjustments since shadows are now auto-centered!
+				shadadj[i] = 0;
+				
+				if (carobj[i] && carobj[i].cx !== undefined) {
+					// Only shift hardcoded wheels. Procedural legacyWheels were shifted in the loader!
+					if (!carobj[i].legacyWheels || carobj[i].legacyWheels.length === 0) {
+						wly[i][0] -= carobj[i].cy; 
+						wly[i][1] -= carobj[i].cy;
+						wlz[i][0] -= carobj[i].cz; 
+						wlz[i][1] -= carobj[i].cz;
+					}
+				}
+			}
+			// ------------------------------------------------------
+			
 			// --- INJECT LEGACY WHEEL DATA FOR PHYSICS & GRAT ---
 			for(var i = 0; i < 19; i++) {
 				 if (carobj[i] && carobj[i].legacyWheels && carobj[i].legacyWheels.length > 0) {
@@ -4007,7 +4725,26 @@ var obo = [];
 var stageload = 0;
 function loadstage() {
 	stageload = 1;
-	var rawFile = new XMLHttpRequest();
+	
+	// --- CUSTOM STAGE BYPASS (MOCK XHR) ---
+	// If a custom stage was dropped, we create a fake XMLHttpRequest that 
+	// instantly feeds your custom text directly into the game's existing parser!
+	var rawFile;
+	if (window.customStageText) {
+		rawFile = {
+			readyState: 4,
+			status: 200,
+			responseText: window.customStageText,
+			open: function() {},
+			send: function() { 
+				if (this.onreadystatechange) this.onreadystatechange(); 
+			}
+		};
+	} else {
+		rawFile = new XMLHttpRequest();
+	}
+	// --------------------------------------
+	
 	rawFile.open("GET", "data/stages/" + cp.stage + ".txt", true);
 	rawFile.onreadystatechange = function () {
 		if (rawFile.readyState === 4) {
@@ -4018,6 +4755,10 @@ function loadstage() {
 				cp.nsp = 0;
 				nb = 0;
 				nf = 0;
+				// --- NEW: Reset Infinite Wall Hitboxes ---
+				limr = null; liml = null; limt = null; limb = null;
+				limro = 0; limlo = 0; limto = 0; limbo = 0;
+				// -----------------------------------------
 				adod = 0;
 				snap = [0, 0, 0];
 				var skyc = [];
@@ -4029,9 +4770,18 @@ function loadstage() {
 				window.stagePolysColor = null;
 				window.stageCloudsBlend = 0;
 				window.stageCloudsHeight = 0;
+				
+				window.stageHasPolys = false;
+				window.stageHasClouds = false;
+				window.stageHasMountains = false;
+				window.stagePolysMix = -1; 
+				
 				var bounds = [0, 0, 0, 0];
 				var bounded = false;
 				stageLightsOn = false;
+				swapRotationAndY = false;
+				stagePieceIDCustomStart = false;
+				nfmw = false;
 				hastip = 0;
 				for (var i = 0; i < readlines.length; i++) {
 					var line = readlines[i].trim();
@@ -4073,34 +4823,62 @@ function loadstage() {
 						fogc[2] = getIntValue("fog", line, 2);
 						stageFog = [fogc[0],fogc[1],fogc[2]];
 					}
-					if (strtsWith(line, "clouds")) {
-						cloudsc[0] = getIntValue("clouds", line, 0);
-						cloudsc[1] = getIntValue("clouds", line, 1);
-						cloudsc[2] = getIntValue("clouds", line, 2);
-						
-						// Parse Blend Value (defaults to 0 if missing)
-						var blendVal = getIntValue("clouds", line, 3);
+					if (strtsWith(line, "clouds") || strtsWith(line, "newclouds")) {
+						var cmd = strtsWith(line, "newclouds") ? "newclouds" : "clouds";
+						cloudsc[0] = getIntValue(cmd, line, 0);
+						cloudsc[1] = getIntValue(cmd, line, 1);
+						cloudsc[2] = getIntValue(cmd, line, 2);
+						var blendVal = getIntValue(cmd, line, 3);
 						window.stageCloudsBlend = (blendVal === -1) ? 0 : blendVal;
-						
-						// Parse Height Value (defaults to -1000 if missing)
-						var heightVal = getIntValue("clouds", line, 4);
+						var heightVal = getIntValue(cmd, line, 4);
 						window.stageCloudsHeight = (heightVal === -1) ? -1000 : heightVal;
-						
-						// Keep legacy global var updated just in case
 						stageClouds = [cloudsc[0], cloudsc[1], cloudsc[2]]; 
 						cloudtyp = blendVal; 
 						stageCloudsType = cloudtyp;
+						window.stageHasClouds = true;
+						var arg = getStringValue(cmd, line, 0);
+						if (arg === "false" || arg === "0" || arg === "none" || arg === "") {
+							window.stageHasClouds = false;
+							continue;
+						}
+					}
+					if (strtsWith(line, "mountains") || strtsWith(line, "newmountains")) {
+						window.stageHasMountains = true;
+						var cmd = strtsWith(line, "newmountains") ? "newmountains" : "mountains";
+						var arg = getStringValue(cmd, line, 0);
+						if (arg === "false" || arg === "0" || arg === "none" || arg === "") {
+							window.stageHasMountains = false;
+							continue;
+						}
 					}
 					if (strtsWith(line, "ground")) {
-						window.stageGroundColor = [getIntValue("ground", line, 0), getIntValue("ground", line, 1), getIntValue("ground", line, 2)]; // ADDED
-						groundtexture(getIntValue("ground", line, 3), getIntValue("ground", line, 0), getIntValue("ground", line, 1), getIntValue("ground", line, 2), getFloatValue("ground", line, 4), getFloatValue("ground", line, 5));
+						window.stageGroundColor = [getIntValue("ground", line, 0), getIntValue("ground", line, 1), getIntValue("ground", line, 2)]; 
 					}
-					if (strtsWith(line, "polys")) {
-						window.stagePolysColor = [
-							getIntValue("polys", line, 0), 
-							getIntValue("polys", line, 1), 
-							getIntValue("polys", line, 2)
-						];
+					if (strtsWith(line, "polys") || strtsWith(line, "newpolys")) {
+						// Only apply if 'texture' didn't already override it!
+						if (window.stagePolysMix === -1) { 
+							var cmd = strtsWith(line, "newpolys") ? "newpolys" : "polys";
+							window.stagePolysColor = [
+								getIntValue(cmd, line, 0), 
+								getIntValue(cmd, line, 1), 
+								getIntValue(cmd, line, 2)
+							];
+							window.stageHasPolys = true;
+							var arg = getStringValue(cmd, line, 0);
+							if (arg === "false" || arg === "0" || arg === "none" || arg === "") {
+								window.stageHasPolys = false;
+								continue;
+							}
+						}
+					}
+					if (strtsWith(line, "texture")) {
+						var rVal = getIntValue("texture", line, 0);
+						if (rVal !== -1) {
+							// Modern NFMM RGB+Mix texture command!
+							window.stagePolysColor = [rVal, getIntValue("texture", line, 1), getIntValue("texture", line, 2)];
+							window.stagePolysMix = getIntValue("texture", line, 3);
+							window.stageHasPolys = true;
+						}
 					}
 					if ((cp.stage >= 3) && (unlocked == cp.stage) || (tipsAlwaysEnabled)) {
 						if (strtsWith(line, "tip")) {
@@ -4131,12 +4909,22 @@ function loadstage() {
 					}
 					if (strtsWith(line, "fadefrom")) {
 						fogdist = getIntValue("fadefrom", line, 0);
+						if (fogdist > 10000) fogdist = 10000;
 					}
 					if (strtsWith(line, "bnd")) {
 						for (var k = 0; k < 4; k++) {
 							bounds[k] = getIntValue("bnd", line, k);
 						}
 						bounded = true;
+					}
+					if (strtsWith(line, "swapRotY()")) {
+						swapRotationAndY = true;
+					}
+					if (strtsWith(line, "nfmw()")) {
+						nfmw = true;
+					}
+					if (strtsWith(line, "modeloffset")) {
+						stagePieceIDCustomStart = getIntValue("modeloffset", line, 0);
 					}
 					if (strtsWith(line, "set")) {
 						obo[nb] = newobo();
@@ -4146,7 +4934,11 @@ function loadstage() {
 						var inner = line.substring(line.indexOf('(') + 1, line.indexOf(')'));
 						var params = inner.split(',');
 						
-						obo[nb].typ = (parseInt(params[0].trim()) - 10);
+						if (stagePieceIDCustomStart) {
+							obo[nb].typ = (parseStagePieceId(params[0], 0) - stagePieceIDCustomStart + 10);
+						} else {
+							obo[nb].typ = (parseStagePieceId(params[0], 0));
+						}
 						if (bounded) {
 							for (var k = 0; k < 4; k++) {
 								obo[nb].bnd[k] = bounds[k];
@@ -4159,9 +4951,15 @@ function loadstage() {
 						
 						var rot;
 						if (params.length >= 5) {
-							// 5 parameters: type, x, z, y, rotation
-							obo[nb].y = - (parseFloat(params[3].trim()) / 10) + 25; //25 cos 0 is 250 in stage code
-							rot = parseFloat(params[4].trim());
+							if (swapRotationAndY) {
+								// 5 parameters: type, x, z, y, rotation
+								obo[nb].y = - (parseFloat(params[3].trim()) / 10) + 25; //25 cos 0 is 250 in stage code
+								rot = parseFloat(params[4].trim());
+							} else {
+								// 5 parameters: type, x, z, y, rotation
+								obo[nb].y = (parseFloat(params[4].trim()) / 10) + 25; //25 cos 0 is 250 in stage code
+								rot = parseFloat(params[3].trim());
+							}
 						} else {
 							// 4 parameters: type, x, z, rotation
 							obo[nb].y = 0;
@@ -4212,15 +5010,25 @@ function loadstage() {
 						var inner = line.substring(line.indexOf('(') + 1, line.indexOf(')'));
 						var params = inner.split(',');
 						
-						obo[nb].typ = (parseInt(params[0].trim()) - 10);
+						if (stagePieceIDCustomStart) {
+							obo[nb].typ = (parseStagePieceId(params[0], 30) - stagePieceIDCustomStart + 10);
+						} else {
+							obo[nb].typ = (parseStagePieceId(params[0], 30));
+						}
 						obo[nb].x = - (parseFloat(params[1].trim()) / 10);
 						obo[nb].z = (parseFloat(params[2].trim()) / 10);
 						
 						var rot;
 						if ((params.length >= 5) && (obo[nb].typ != 54)) {
-							// 5 parameters: type, x, z, y, rotation
-							obo[nb].y = - (parseFloat(params[3].trim()) / 10) + 25; //25 cos 0 is 250 in stage code
-							rot = parseFloat(params[4].trim());
+							if (swapRotationAndY) {
+								// 5 parameters: type, x, z, y, rotation
+								obo[nb].y = - (parseFloat(params[3].trim()) / 10) + 25; //25 cos 0 is 250 in stage code
+								rot = parseFloat(params[4].trim());
+							} else {
+								// 5 parameters: type, x, z, y, rotation
+								obo[nb].y = (parseFloat(params[4].trim()) / 10) + 25; //25 cos 0 is 250 in stage code
+								rot = parseFloat(params[3].trim());
+							}
 						} else {
 							// 4 parameters: type, x, z, rotation
 							obo[nb].y = 0.4;
@@ -4264,11 +5072,20 @@ function loadstage() {
 					if (strtsWith(line, "fix")) {
 						obo[nb] = newobo();
 						obo[nb].mat = mat4.create();
-						obo[nb].typ = (getIntValue("fix", line, 0) - 10);
-						obo[nb].x =  - (getFloatValue("fix", line, 1) / 10);
-						obo[nb].z = (getFloatValue("fix", line, 2) / 10);
-						obo[nb].y = ( - (getFloatValue("fix", line, 3) / 10) + 25);
-						var rot = getFloatValue("fix", line, 4);
+						
+						var inner = line.substring(line.indexOf('(') + 1, line.indexOf(')'));
+						var params = inner.split(',');
+						
+						// --- UPGRADED ID PARSER ---
+						if (stagePieceIDCustomStart) {
+							obo[nb].typ = (parseStagePieceId(params[0], 31) - stagePieceIDCustomStart + 10);
+						} else {
+							obo[nb].typ = (parseStagePieceId(params[0], 31));
+						}
+						obo[nb].x =  - ((parseFloat(params[1]) || 0) / 10);
+						obo[nb].z = ((parseFloat(params[2]) || 0) / 10);
+						obo[nb].y = ( - ((parseFloat(params[3]) || 0) / 10) + 25);
+						var rot = (parseFloat(params[4]) || 0);
 						mat4.rotate(obo[nb].mat, obo[nb].mat, (rot * (Math.PI / 180)), [0, 1, 0]);
 						if (line.indexOf(")s") != -1) {
 							cp.special[nf] = true;
@@ -4281,69 +5098,93 @@ function loadstage() {
 					}
 					if (strtsWith(line, "maxr")) {
 						var num = getIntValue("maxr", line, 0);
-						var limit =  - (getFloatValue("maxr", line, 1) / 10);
-						limr = (limit + 5);
-						limro = nb;
-						var strt = (getFloatValue("maxr", line, 2) / 10);
-						for (var c = 0; c < num; c++) {
-							obo[nb] = newobo();
-							obo[nb].mat = mat4.create();
-							obo[nb].typ = 29;
-							obo[nb].x = limit;
-							obo[nb].y = 0;
-							obo[nb].z = ((c * 480) + strt);
-							nb++;
+						if (num > 0) {
+							var limit =  - (getFloatValue("maxr", line, 1) / 10);
+							limr = (limit + 5);
+							limro = nb;
+							var strt = (getFloatValue("maxr", line, 2) / 10);
+							for (var c = 0; c < num; c++) {
+								obo[nb] = newobo();
+								obo[nb].mat = mat4.create();
+								obo[nb].typ = 29;
+								obo[nb].x = limit;
+								obo[nb].y = 0;
+								obo[nb].z = ((c * 480) + strt);
+								// --- NEW: Give the wall real collision bounds! ---
+								obo[nb].bx = build[29].bx + 15;
+								obo[nb].bz = build[29].bz + 15;
+								obo[nb].by = build[29].by;
+								nb++;
+							}
 						}
 					}
 					if (strtsWith(line, "maxl")) {
 						var num = getIntValue("maxl", line, 0);
-						var limit =  - (getFloatValue("maxl", line, 1) / 10);
-						liml = (limit - 5);
-						limlo = nb;
-						var strt = (getFloatValue("maxl", line, 2) / 10);
-						for (var c = 0; c < num; c++) {
-							obo[nb] = newobo();
-							obo[nb].mat = mat4.create();
-							obo[nb].typ = 29;
-							obo[nb].x = limit;
-							obo[nb].y = 0;
-							obo[nb].z = ((c * 480) + strt);
-							mat4.rotate(obo[nb].mat, obo[nb].mat, (180 * (Math.PI / 180)), [0, 1, 0]);
-							nb++;
+						if (num > 0) {
+							var limit =  - (getFloatValue("maxl", line, 1) / 10);
+							liml = (limit - 5);
+							limlo = nb;
+							var strt = (getFloatValue("maxl", line, 2) / 10);
+							for (var c = 0; c < num; c++) {
+								obo[nb] = newobo();
+								obo[nb].mat = mat4.create();
+								obo[nb].typ = 29;
+								obo[nb].x = limit;
+								obo[nb].y = 0;
+								obo[nb].z = ((c * 480) + strt);
+								mat4.rotate(obo[nb].mat, obo[nb].mat, (180 * (Math.PI / 180)), [0, 1, 0]);
+								// --- NEW: Give the wall real collision bounds! ---
+								obo[nb].bx = build[29].bx + 15;
+								obo[nb].bz = build[29].bz + 15;
+								obo[nb].by = build[29].by;
+								nb++;
+							}
 						}
 					}
 					if (strtsWith(line, "maxt")) {
 						var num = getIntValue("maxt", line, 0);
-						var limit = (getFloatValue("maxt", line, 1) / 10);
-						limt = (limit - 5);
-						limto = nb;
-						var strt = (-getFloatValue("maxt", line, 2) / 10);
-						for (var c = 0; c < num; c++) {
-							obo[nb] = newobo();
-							obo[nb].mat = mat4.create();
-							obo[nb].typ = 29;
-							obo[nb].x = ( - (c * 480) + strt);
-							obo[nb].y = 0;
-							obo[nb].z = limit;
-							mat4.rotate(obo[nb].mat, obo[nb].mat, (90 * (Math.PI / 180)), [0, 1, 0]);
-							nb++;
+						if (num > 0) {
+							var limit = (getFloatValue("maxt", line, 1) / 10);
+							limt = (limit - 5);
+							limto = nb;
+							var strt = (-getFloatValue("maxt", line, 2) / 10);
+							for (var c = 0; c < num; c++) {
+								obo[nb] = newobo();
+								obo[nb].mat = mat4.create();
+								obo[nb].typ = 29;
+								obo[nb].x = ( - (c * 480) + strt);
+								obo[nb].y = 0;
+								obo[nb].z = limit;
+								mat4.rotate(obo[nb].mat, obo[nb].mat, (90 * (Math.PI / 180)), [0, 1, 0]);
+								// --- NEW: Swap BX and BZ because the wall is rotated 90 degrees! ---
+								obo[nb].bx = build[29].bz + 15;
+								obo[nb].bz = build[29].bx + 15;
+								obo[nb].by = build[29].by;
+								nb++;
+							}
 						}
 					}
 					if (strtsWith(line, "maxb")) {
 						var num = getIntValue("maxb", line, 0);
-						var limit = (getFloatValue("maxb", line, 1) / 10);
-						limb = (limit + 5);
-						limbo = nb;
-						var strt = (-getFloatValue("maxb", line, 2) / 10);
-						for (var c = 0; c < num; c++) {
-							obo[nb] = newobo();
-							obo[nb].mat = mat4.create();
-							obo[nb].typ = 29;
-							obo[nb].x = ( - (c * 480) + strt);
-							obo[nb].y = 0;
-							obo[nb].z = limit;
-							mat4.rotate(obo[nb].mat, obo[nb].mat, (-90 * (Math.PI / 180)), [0, 1, 0]);
-							nb++;
+						if (num > 0) {
+							var limit = (getFloatValue("maxb", line, 1) / 10);
+							limb = (limit + 5);
+							limbo = nb;
+							var strt = (-getFloatValue("maxb", line, 2) / 10);
+							for (var c = 0; c < num; c++) {
+								obo[nb] = newobo();
+								obo[nb].mat = mat4.create();
+								obo[nb].typ = 29;
+								obo[nb].x = ( - (c * 480) + strt);
+								obo[nb].y = 0;
+								obo[nb].z = limit;
+								mat4.rotate(obo[nb].mat, obo[nb].mat, (-90 * (Math.PI / 180)), [0, 1, 0]);
+								// --- NEW: Swap BX and BZ because the wall is rotated -90 degrees! ---
+								obo[nb].bx = build[29].bz + 15;
+								obo[nb].bz = build[29].bx + 15;
+								obo[nb].by = build[29].by;
+								nb++;
+							}
 						}
 					}
 				}
@@ -4354,7 +5195,7 @@ function loadstage() {
 				inishcontrol();
 				inishmad();
 				inishrecord();
-				skytexture(skyc, fogc, cloudsc, cloudtyp);
+				//skytextureskytexture(skyc, fogc, cloudsc, cloudtyp);
 				// --- PROCEDURAL GENERATOR ---
 				// Calculate classic 0-10 Sky Blending before generating!
 				var blend = window.stageCloudsBlend;
@@ -4382,6 +5223,7 @@ function loadstage() {
 				} else {
 					setworld(snap, fogc, lvx, lvy, lvz, fogdist);
 				}
+				window.updateEnvironment({ lightDir: [0.0, 1.0, 0.0] });
 				stageload = 2;
 			}
 		}
@@ -5061,8 +5903,8 @@ function gameworks() {
 	
 	// Massively pushed back the Far Clipping Plane to 150,000 to prevent 
 	// the distant procedural clouds and mountains from being sliced invisible!
-	var zFar = 100000.0;
-	//var zFar = Math.max(7000, fogdist + 2000); 
+	//var zFar = 100000.0;
+	var zFar = 500; 
 	
 	// 1. Dynamic Matrix (For Cars & Ground)
 	cmat = mat4.create();
@@ -5077,7 +5919,9 @@ function gameworks() {
 		if (raceStartCountdown == 0) {
 			drive();
 			setwheelspos();
-			shadoworks();
+			if (!window.useRaycastShadows) {
+				shadoworks();
+			}
 			chipsfly();
 			sprksfly();
 			dustfly();
@@ -5930,7 +6774,7 @@ function render() {
 
 	// 2. STAGE MATRIX (Dynamic Performance Cutoff for Track & Cars)
 	var cmatStage = mat4.create();
-	var dynamicZFar = Math.max(7000, fogdist + 1000); 
+	var dynamicZFar = Math.max(500, fogdist + 500); //render distance
 	mat4.perspective(cmatStage, iFov, aspect, zNear, dynamicZFar);
 	mat4.rotate(cmatStage, cmatStage, (iCamZY * (Math.PI / 180)), [1, 0, 0]);
 	mat4.rotate(cmatStage, cmatStage, (iCamXZ * (Math.PI / 180)), [0, 1, 0]);
@@ -5955,6 +6799,98 @@ function render() {
 	// ---------------------------------
 
 	if (fase == 7 || fase == 8 || fase == 9 || fase == 10) {
+		// --- 1. RAYCAST SHADOW BAKE PASS ---
+		// --- 1. RAYCAST SHADOW BAKE PASS (CASCADES) ---
+		// --- 1. RAYCAST SHADOW BAKE PASS (CASCADES) ---
+		if (window.useRaycastShadows) {
+			initShadows();
+			window.isShadowPass = true;
+			
+			// Disable culling because NFM models use double-sided/single-plane geometry
+			gl.disable(gl.CULL_FACE);
+
+			function drawShadowCasters(alphaPass) {
+				for (var i = 0; i < nb; i++) {
+					var obj = build[obo[i].typ];
+					var ix = lerp(obo[i].px !== undefined ? obo[i].px : obo[i].x, obo[i].x, alphaPass);
+					var iy = lerp(obo[i].py !== undefined ? obo[i].py : obo[i].y, obo[i].y, alphaPass);
+					var iz = lerp(obo[i].pz !== undefined ? obo[i].pz : obo[i].z, obo[i].z, alphaPass);
+					var imat = lerpMat(obo[i].pmat, obo[i].mat, alphaPass);
+					drawrad3D(obj, ix, iy, iz, imat);
+				}
+				for (var c = 0; c < ncars; c++) {
+					var cObj = carobj[car[c].typ];
+					var ix = lerp(car[c].px !== undefined ? car[c].px : car[c].x, car[c].x, alphaPass);
+					var iy = lerp(car[c].py !== undefined ? car[c].py : car[c].y, car[c].y, alphaPass);
+					var iz = lerp(car[c].pz !== undefined ? car[c].pz : car[c].z, car[c].z, alphaPass);
+					var imat = lerpMat(car[c].pmat, car[c].mat, alphaPass);
+					drawrad3D(cObj, ix, iy, iz, imat);
+					
+					if (cObj.visualWheels) {
+						for (var w = 0; w < cObj.visualWheels.length; w++) {
+							var vw = cObj.visualWheels[w];
+							if (!whl[car[c].typ].legacyWheels || !whl[car[c].typ].legacyWheels[w]) continue; 
+							var lW = whl[car[c].typ].legacyWheels[w];
+							var wix = lerp(lW.px !== undefined ? lW.px : lW.x, lW.x, alphaPass);
+							var wiy = lerp(lW.py !== undefined ? lW.py : lW.y, lW.y, alphaPass);
+							var wiz = lerp(lW.pz !== undefined ? lW.pz : lW.z, lW.z, alphaPass);
+							var wimat = lerpMat(lW.pmat, lW.mat, alphaPass);
+							drawrad3D(vw.mesh, wix, wiy, wiz, wimat);
+						}
+					} else {
+						for (var w = 0; w < 4; w++) {
+							var k = (w >= 2) ? 1 : 0;
+							var wh = whl[car[c].typ][w];
+							var wix = lerp(wh.px !== undefined ? wh.px : wh.x, wh.x, alphaPass);
+							var wiy = lerp(wh.py !== undefined ? wh.py : wh.y, wh.y, alphaPass);
+							var wiz = lerp(wh.pz !== undefined ? wh.pz : wh.z, wh.z, alphaPass);
+							var wimat = lerpMat(wh.pmat, wh.mat, alphaPass);
+							drawrad3D(tired[car[c].typ][k], wix, wiy, wiz, wimat);
+						}
+					}
+				}
+			}
+
+			function bakeCascade(fbo, area, outMatrixArray) {
+				var lightProj = mat4.create();
+				mat4.ortho(lightProj, -area, area, -area, area, 1.0, 3000.0);
+
+				var sunView = mat4.create();
+				var tX = car[0] ? car[0].x : camx;
+				var tY = car[0] ? car[0].y : camy;
+				var tZ = car[0] ? car[0].z : camz;
+				var lLen = Math.sqrt(lvx*lvx + lvy*lvy + lvz*lvz) || 1.0;
+				var nlx = lvx / lLen, nly = lvy / lLen, nlz = lvz / lLen;
+				var safeUpVec = Math.abs(nly) > 0.99 ? [0, 0, -1] : [0, 1, 0];
+				mat4.lookAt(sunView, [tX + nlx*1500, tY + nly*1500, tZ + nlz*1500], [tX, tY, tZ], safeUpVec);
+
+				var texelSize = (area * 2.0) / window.shadowResolution;
+				sunView[12] = Math.round(sunView[12] / texelSize) * texelSize;
+				sunView[13] = Math.round(sunView[13] / texelSize) * texelSize;
+				
+				window.activeLightViewMatrix = sunView;
+				mat4.multiply(outMatrixArray, lightProj, sunView);
+				cmat = lightProj;
+
+				gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+				gl.viewport(0, 0, window.shadowResolution, window.shadowResolution);
+				gl.clearColor(1.0, 1.0, 1.0, 1.0);
+				gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+				drawShadowCasters(alpha);
+			}
+
+			window.uLightSpaceMatrixNear = mat4.create();
+			bakeCascade(window.shadowFBONear, window.shadowAreaNear || 120.0, window.uLightSpaceMatrixNear);
+			
+			window.uLightSpaceMatrixFar = mat4.create();
+			bakeCascade(window.shadowFBOFar, window.shadowAreaFar || 800.0, window.uLightSpaceMatrixFar);
+
+			window.isShadowPass = false;
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+			gl.viewport(0, 0, canw, canh);
+			window.shadowsDirty = true;
+		}
+		// ------------------------------------
 		gl.clearColor(0.0, 0.0, 0.0, 1.0);
 		gl.clearDepth(1.0);
 		gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -5981,10 +6917,12 @@ function render() {
 		
 		for (var i = 0; i < nb; i++) {
 			var obj = build[obo[i].typ];
-			if (obo[i].iscp) {
-				if (((oncheckpoint + 1) == obo[i].iscp)) obj.ownshade = true;
-				else { obj.ownshade = false; obj.ownlight = false; }
+			// --- FIX: NO MORE PROTOTYPE POLLUTION ---
+			var forceUnlit = false;
+			if (obo[i].iscp && (oncheckpoint + 1) == obo[i].iscp) {
+				forceUnlit = true;
 			}
+			// ----------------------------------------
 			
 			var ix = lerp(obo[i].px !== undefined ? obo[i].px : obo[i].x, obo[i].x, alpha);
 			var iy = lerp(obo[i].py !== undefined ? obo[i].py : obo[i].y, obo[i].y, alpha);
@@ -5992,7 +6930,7 @@ function render() {
 			var imat = lerpMat(obo[i].pmat, obo[i].mat, alpha);
 			
 			obj.isLastCP = (cp.nsp > 0 && i === cp.obn[cp.nsp - 1]);
-			drawrad3D(obj, ix, iy, iz, imat);
+			drawrad3D(obj, ix, iy, iz, imat, forceUnlit);
 			drawDebugCollisions(obj);
 		}
 
@@ -6007,7 +6945,9 @@ function render() {
 			var iy = lerp(sObj.py !== undefined ? sObj.py : sObj.y, sObj.y, alpha);
 			var iz = lerp(sObj.pz !== undefined ? sObj.pz : sObj.z, sObj.z, alpha);
 			var imat = lerpMat(sObj.pmat, sObj.mat, alpha);
-			drawrad3D(sObj, ix, iy, iz, imat);
+			if (!window.useRaycastShadows) {
+				drawrad3D(sObj, ix, iy, iz, imat);
+			}
 			if (sObj.intershad) gl.enable(gl.DEPTH_TEST);
 		}
 
@@ -6094,10 +7034,26 @@ function render() {
 		for (var k = 0; k < ndst; k++) {
 			var i = dwer[k];
 			if (dust[i].stg != 0) {
-				sprite.texture = dtexture[dust[i].tx][Math.floor(dust[i].ta)];
-				drawrad3D(sprite, dust[i].x, dust[i].y, dust[i].z, dust[i].mat);
+				// Grab the exact procedural puff based on type (tx) and age (ta)
+				var pDust = window.proceduralDust[dust[i].tx][Math.floor(dust[i].ta)];
+				
+				// Draw it directly! 
+				drawrad3D(pDust, dust[i].x, dust[i].y, dust[i].z, dust[i].mat);
 			}
 		}
+	}
+	
+	if (window.shadowsDirty) {
+		if (window.shadowFBONear && window.shadowFBOFar) {
+			gl.bindFramebuffer(gl.FRAMEBUFFER, window.shadowFBONear);
+			gl.clearDepth(1.0);
+			gl.clear(gl.DEPTH_BUFFER_BIT);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, window.shadowFBOFar);
+			gl.clearDepth(1.0);
+			gl.clear(gl.DEPTH_BUFFER_BIT);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		}
+		window.shadowsDirty = false;
 	}
 
 	if (fase == 2) {
@@ -6184,39 +7140,93 @@ function render() {
 		gl.clearDepth(1.0);
 		gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 		
-		// --- RENDER INFINITE SCENERY ---
 		cmat = cmatScenery; 
-		
 		gl.disable(gl.DEPTH_TEST);
-		drawrad3D(skydom); 
-		if (window.proceduralBaseFloor && window.proceduralBaseFloor.loaded) drawrad3D(window.proceduralBaseFloor);
-		//drawrad3D(ground); 
-		if (window.proceduralMountains && window.proceduralMountains.loaded) drawrad3D(window.proceduralMountains);
-		if (window.proceduralClouds && window.proceduralClouds.loaded) drawrad3D(window.proceduralClouds);
 		
+		// --- 1. RENDER BACKGROUND ---
+		if (useClassicScrollingBackground) {
+			// Lazy-Initialize the flat 2D Screen-Space Quad
+			if (!bgQuadVBuf) {
+				bgQuadVBuf = gl.createBuffer();
+				gl.bindBuffer(gl.ARRAY_BUFFER, bgQuadVBuf);
+				gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+			}
+			if (classicBgLoaded && classicBgTexture) {
+				gl.useProgram(programInfo[7].program);
+				gl.bindBuffer(gl.ARRAY_BUFFER, bgQuadVBuf);
+				gl.vertexAttribPointer(programInfo[7].attribLocations.vertexPosition, 2, gl.FLOAT, false, 0, 0);
+				gl.enableVertexAttribArray(programInfo[7].attribLocations.vertexPosition);
+				
+				gl.activeTexture(gl.TEXTURE0);
+				gl.bindTexture(gl.TEXTURE_2D, classicBgTexture);
+				gl.uniform1i(programInfo[7].uniformLocations.uSampler, 0);
+				
+				// --- FRAMERATE-INDEPENDENT SMOOTH SCROLLING ---
+				var now = performance.now();
+				if (!window.lastBgTime) window.lastBgTime = now;
+				var dt = now - window.lastBgTime;
+				window.lastBgTime = now;
+				
+				// Prevent massive speed jumps if you leave the menu and come back later
+				if (dt > 100) dt = 16.666; 
+				
+				// 33.333ms is the baseline for 1 frame in the original 30 FPS logic.
+				// By dividing the actual time passed by 33.333, the scrolling speed 
+				// stays mathematically identical whether you run at 30, 60, or 240 FPS!
+				var timeScale = dt / 33.333;
+				
+				classicBgScroll += classicBgScrollSpeed * physicsMultiplier * timeScale; 
+				
+				// Wrap safely in both directions
+				if (classicBgScroll > 1.0) classicBgScroll -= 1.0;
+				if (classicBgScroll < 0.0) classicBgScroll += 1.0; 
+				
+				gl.uniform1f(programInfo[7].uniformLocations.uScrollX, classicBgScroll);
+				// ----------------------------------------------
+				
+				// Pass the live environment filters and custom tint
+				var sSky = window.stageSky || [255, 255, 255];
+				gl.uniform3f(programInfo[7].uniformLocations.uSkyColor, sSky[0]/255, sSky[1]/255, sSky[2]/255);
+				gl.uniform3f(programInfo[7].uniformLocations.uSnap, snap[0], snap[1], snap[2]);
+				gl.uniform3f(programInfo[7].uniformLocations.uCustomTint, classicBgTint[0], classicBgTint[1], classicBgTint[2]);
+				
+				// Draw the 2D Quad!
+				gl.drawArrays(gl.TRIANGLES, 0, 6);
+			}
+		} else {
+			// Draw standard 3D Procedural Scenery
+			drawrad3D(skydom); 
+			if (window.proceduralBaseFloor && window.proceduralBaseFloor.loaded) drawrad3D(window.proceduralBaseFloor);
+			//drawrad3D(ground); 
+			if (window.proceduralMountains && window.proceduralMountains.loaded) drawrad3D(window.proceduralMountains);
+			if (window.proceduralClouds && window.proceduralClouds.loaded) drawrad3D(window.proceduralClouds);
+		}
+
 		gl.enable(gl.DEPTH_TEST);
-		gl.depthFunc(gl.LEQUAL);//
-		// --- RENDER PERFORMANCE-CAPPED STAGE ---
+		gl.depthFunc(gl.LEQUAL);
+
+		// --- 2. RENDER PERFORMANCE-CAPPED STAGE TRACK ---
 		cmat = cmatStage; 
 
 		if (!flkun) {
 			for (var i = 0; i < (cp.obi[(cp.n - 1)] + adod); i++) {
 				if (!obo[i]) continue;
 				var obj = build[obo[i].typ];
+				
+				
+				// --- FIX: NO MORE PROTOTYPE POLLUTION ---
+				var forceUnlit = false;
 				if (obo[i].iscp) {
-					if (Math.round(chkflk) == 0 || chkflk == 1) {
-						if (Math.round(chkflk) == 0) obj.ownshade = true;
-						else obj.ownlight = true;
-					} else {
-						obj.ownshade = false; obj.ownlight = false;
-					}
+					if (Math.round(chkflk) == 0) forceUnlit = true;
 				}
+				// ----------------------------------------
 				var ix = lerp(obo[i].px !== undefined ? obo[i].px : obo[i].x, obo[i].x, alpha);
 				var iy = lerp(obo[i].py !== undefined ? obo[i].py : obo[i].y, obo[i].y, alpha);
 				var iz = lerp(obo[i].pz !== undefined ? obo[i].pz : obo[i].z, obo[i].z, alpha);
 				var imat = lerpMat(obo[i].pmat, obo[i].mat, alpha);
 				obj.isLastCP = (cp.nsp > 0 && i === cp.obn[cp.nsp - 1]);
-				drawrad3D(obj, ix, iy, iz, imat);
+				
+				drawrad3D(obj, ix, iy, iz, imat, forceUnlit);
 				drawDebugCollisions(obj);
 			}
 			for (var i = 0; i < nf; i++) {
@@ -10366,8 +11376,11 @@ function drive() {
 				}
 			}
 		}
+		// --- RESTORED INVISIBLE SKY-HIGH WALL HITBOXES ---
+		// These only exist if the stage explicitly requested them! 
+		// Because they don't check for Y, they act as infinitely tall safety nets.
 		for (var k = 0; k < 4; k++) {
-			if ((kz[k] < (limb + zboundr)) && (kz[k] > (limb + zboundr - 20))) {
+			if (limb !== null && (kz[k] < (limb + zboundr)) && (kz[k] > (limb + zboundr - 20))) {
 				for (var j = 0; j < 4; j++) {
 					if (k != j) {
 						if (kz[j] >= (limb + zboundr)) {
@@ -10387,25 +11400,16 @@ function drive() {
 				}
 				var bmac = (Math.abs(mcos(pxy[c])) + Math.abs(mcos(pzy[c])));
 				bmac = (bmac / 4);
-				if (bmac > 0.3) {
-					bmac = 0.3;
-				}
-				if (wastouch) {
-					bmac = 0;
-				}
+				if (bmac > 0.3) { bmac = 0.3; }
+				if (wastouch) { bmac = 0; }
 				bmac += (carDefinition.bounce[cn] - 0.2);
-				if (bmac < 1.1) {
-					bmac = 1.1;
-				}
+				if (bmac < 1.1) { bmac = 1.1; }
 				regn(1, k, Math.abs((scz[c][k] * bmac)), c);
-				if (scz[c][k] <= 0) {
-					scz[c][k] += Math.abs((scz[c][k] * bmac));
-				}
-				skid[c] = 2;
-				spinlocate = true;
-				wall[c] = limbo;
+				if (scz[c][k] <= 0) { scz[c][k] += Math.abs((scz[c][k] * bmac)); }
+				skid[c] = 2; spinlocate = true; wall[c] = limbo;
 			}
-			if ((kz[k] > (limt - zboundr)) && (kz[k] < (limt - zboundr + 20))) {
+			
+			if (limt !== null && (kz[k] > (limt - zboundr)) && (kz[k] < (limt - zboundr + 20))) {
 				for (var j = 0; j < 4; j++) {
 					if (k != j) {
 						if (kz[j] <= (limt - zboundr)) {
@@ -10425,25 +11429,16 @@ function drive() {
 				}
 				var bmac = (Math.abs(mcos(pxy[c])) + Math.abs(mcos(pzy[c])));
 				bmac = (bmac / 4);
-				if (bmac > 0.3) {
-					bmac = 0.3;
-				}
-				if (wastouch) {
-					bmac = 0;
-				}
+				if (bmac > 0.3) { bmac = 0.3; }
+				if (wastouch) { bmac = 0; }
 				bmac += (carDefinition.bounce[cn] - 0.2);
-				if (bmac < 1.1) {
-					bmac = 1.1;
-				}
+				if (bmac < 1.1) { bmac = 1.1; }
 				regn(1, k, -Math.abs((scz[c][k] * bmac)), c);
-				if (scz[c][k] >= 0) {
-					scz[c][k] -= Math.abs((scz[c][k] * bmac));
-				}
-				skid[c] = 2;
-				spinlocate = true;
-				wall[c] = limto;
+				if (scz[c][k] >= 0) { scz[c][k] -= Math.abs((scz[c][k] * bmac)); }
+				skid[c] = 2; spinlocate = true; wall[c] = limto;
 			}
-			if ((kx[k] < (limr + xboundr)) && (kx[k] > (limr + xboundr - 20))) {
+			
+			if (limr !== null && (kx[k] < (limr + xboundr)) && (kx[k] > (limr + xboundr - 20))) {
 				for (var j = 0; j < 4; j++) {
 					if (k != j) {
 						if (kx[j] >= (limr + xboundr)) {
@@ -10463,25 +11458,16 @@ function drive() {
 				}
 				var bmac = (Math.abs(mcos(pxy[c])) + Math.abs(mcos(pzy[c])));
 				bmac = (bmac / 4);
-				if (bmac > 0.3) {
-					bmac = 0.3;
-				}
-				if (wastouch) {
-					bmac = 0;
-				}
+				if (bmac > 0.3) { bmac = 0.3; }
+				if (wastouch) { bmac = 0; }
 				bmac += (carDefinition.bounce[cn] - 0.2);
-				if (bmac < 1.1) {
-					bmac = 1.1;
-				}
+				if (bmac < 1.1) { bmac = 1.1; }
 				regn(0, k, Math.abs((scx[c][k] * bmac)), c);
-				if (scx[c][k] <= 0) {
-					scx[c][k] += Math.abs((scx[c][k] * bmac));
-				}
-				skid[c] = 2;
-				spinlocate = true;
-				wall[c] = limro;
+				if (scx[c][k] <= 0) { scx[c][k] += Math.abs((scx[c][k] * bmac)); }
+				skid[c] = 2; spinlocate = true; wall[c] = limro;
 			}
-			if ((kx[k] > (liml - xboundr)) && (kx[k] < (liml - xboundr + 20))) {
+			
+			if (liml !== null && (kx[k] > (liml - xboundr)) && (kx[k] < (liml - xboundr + 20))) {
 				for (var j = 0; j < 4; j++) {
 					if (k != j) {
 						if (kx[j] <= (liml - xboundr)) {
@@ -10501,25 +11487,16 @@ function drive() {
 				}
 				var bmac = (Math.abs(mcos(pxy[c])) + Math.abs(mcos(pzy[c])));
 				bmac = (bmac / 4);
-				if (bmac > 0.3) {
-					bmac = 0.3;
-				}
-				if (wastouch) {
-					bmac = 0;
-				}
+				if (bmac > 0.3) { bmac = 0.3; }
+				if (wastouch) { bmac = 0; }
 				bmac += (carDefinition.bounce[cn] - 0.2);
-				if (bmac < 1.1) {
-					bmac = 1.1;
-				}
+				if (bmac < 1.1) { bmac = 1.1; }
 				regn(0, k, -Math.abs((scx[c][k] * bmac)), c);
-				if (scx[c][k] >= 0) {
-					scx[c][k] -= Math.abs((scx[c][k] * bmac));
-				}
-				skid[c] = 2;
-				spinlocate = true;
-				wall[c] = limlo;
+				if (scx[c][k] >= 0) { scx[c][k] -= Math.abs((scx[c][k] * bmac)); }
+				skid[c] = 2; spinlocate = true; wall[c] = limlo;
 			}
 		}
+		// ----------------------------------------------------
 		if (frgm >= physicsMultiplier) {
 			for (var i = 0; i < 4; i++) {
 				if (crank[c][i] == lcrank[c][i]) {
@@ -10534,9 +11511,6 @@ function drive() {
 		if (scy[c][0] != scy[c][1] || scy[c][0] != scy[c][2] || scy[c][0] != scy[c][3]) {
 			
 			// --- 1. PRE-CALCULATE TERRAIN NORMAL ---
-			// We use the modern plane-fitting math to scan the steepness of the ground beneath the wheels.
-			
-			// Triangle 1 Normal
 			var v1x = kx[1] - kx[0], v1y = ky[1] - ky[0], v1z = kz[1] - kz[0];
 			var v2x = kx[2] - kx[0], v2y = ky[2] - ky[0], v2z = kz[2] - kz[0];
 			var tn1x = v1y * v2z - v1z * v2y;
@@ -10545,7 +11519,6 @@ function drive() {
 			var tn1len = Math.sqrt(tn1x * tn1x + tn1y * tn1y + tn1z * tn1z);
 			if (tn1len > 0) { tn1x /= tn1len; tn1y /= tn1len; tn1z /= tn1len; }
 
-			// Triangle 2 Normal
 			var v3x = kx[3] - kx[1], v3y = ky[3] - ky[1], v3z = kz[3] - kz[1];
 			var v4x = kx[2] - kx[1], v4y = ky[2] - ky[1], v4z = kz[2] - kz[1];
 			var tn2x = v3y * v4z - v3z * v4y;
@@ -10561,99 +11534,87 @@ function drive() {
 			var tnlen = Math.sqrt(tnx * tnx + tny * tny + tnz * tnz);
 			if (tnlen > 0) { tnx /= tnlen; tny /= tnlen; tnz /= tnlen; }
 
-			// Half-space check: Ensure normal points in the same hemisphere as car's Up vector
-			var carUpY = -mcos(pxy[c]) * mcos(pzy[c]);
-			var needsFlip = (tny * carUpY) < 0;
+			// [NEW] C# Full 3D Hemispheric Dot-Product Check
+			var cosXz = mcos(car[c].xz);
+			var sinXz = msin(car[c].xz);
+			var curSinP = msin(pxy[c]);
+			var curCosP = mcos(pxy[c]);
+			var curSinZ = msin(pzy[c]);
+			var curCosZ = mcos(pzy[c]);
+			
+			var carUpX = curSinP * cosXz + curCosP * curSinZ * sinXz;
+			var carUpY = -curCosP * curCosZ;
+			var carUpZ = curSinP * sinXz - curCosP * curSinZ * cosXz;
+
+			// Ensures normal always points in the same hemisphere as the car's local roof
+			var needsFlip = (tnx * carUpX + tny * carUpY + tnz * carUpZ) < 0;
 			if (needsFlip) {
 				tnx = -tnx; tny = -tny; tnz = -tnz;
 			}
 
 			// --- 2. DYNAMIC PHYSICS SWAP ---
-			// If the ground is roughly flat (>0.97 threshold, meaning <14 degrees slope), 
-			// use the Modern smoothed physics to cure the Bad Landing Glitch.
-			// If it is steeper (a ramp), swap seamlessly to NFM 2004 physics to prevent phasing!
 			var NFMWheels = (Math.abs(tny) > 0.97);
 
 			if (NFMWheels) {
-				// --- MODERN C# PLANE-FITTING (Flat Ground) ---
-				var targetPzy = pzy[c];
-				var targetPxy = pxy[c];
-				var validTarget = false;
+				// [NEW] C# Twin-Angle (Gimbal Lock) Resolution
+				var sinP = tnx * cosXz + tnz * sinXz;
+				var cosP_sinZ = tnx * sinXz - tnz * cosXz;
+				var cosP_cosZ = -tny;
 
-				if (Math.abs(tny) < 0.05) {
-					var avgFrontY = (ky[0] + ky[1]) * 0.5;
-					var avgRearY  = (ky[2] + ky[3]) * 0.5;
-					var avgLeftY  = (ky[0] + ky[2]) * 0.5;
-					var avgRightY = (ky[1] + ky[3]) * 0.5;
+				var absCosP = Math.sqrt(cosP_cosZ * cosP_cosZ + cosP_sinZ * cosP_sinZ);
 
-					var wheelbase = Math.abs(car[c].keyz[0] - car[c].keyz[2]);
-					var trackWidth = Math.abs(car[c].keyx[0] - car[c].keyx[1]);
+				function unwrap(a, reference) {
+					while (a - reference > 180) a -= 360;
+					while (a - reference < -180) a += 360;
+					return a;
+				}
 
-					targetPzy = Math.atan2(avgRearY - avgFrontY, wheelbase) * (180 / Math.PI);
-					targetPxy = Math.atan2(avgRightY - avgLeftY, trackWidth) * (180 / Math.PI);
-					validTarget = true;
-				} else {
-					var cosXz = mcos(car[c].xz);
-					var sinXz = msin(car[c].xz);
-					var sinP = tnx * cosXz + tnz * sinXz;
-					var cosP_sinZ = tnx * sinXz - tnz * cosXz;
-					var cosP_cosZ = -tny;
+				// Protect against Atan2 noise when car is near +/- 90 degrees roll
+				var gimbalLocked = absCosP < 0.15;
 
-					var absCosP = Math.sqrt(cosP_cosZ * cosP_cosZ + cosP_sinZ * cosP_sinZ);
+				// Calculate both mathematically valid angle twins
+				var p1 = unwrap(Math.atan2(sinP, absCosP) * (180 / Math.PI), pxy[c]);
+				var z1 = gimbalLocked ? pzy[c] : unwrap(Math.atan2(cosP_sinZ, cosP_cosZ) * (180 / Math.PI), pzy[c]);
+				var p2 = unwrap(180 - p1, pxy[c]);
+				var z2 = gimbalLocked ? pzy[c] : unwrap(z1 + 180, pzy[c]);
 
-					if (absCosP > 0.05) {
-						var rawXy = Math.abs(pxy[c]);
-						while (rawXy > 270) rawXy -= 360;
-						rawXy = Math.abs(rawXy);
+				// Discard the upside-down twin, keep whichever angle preserves our current heading!
+				var useFirst = gimbalLocked
+					? Math.abs(p1 - pxy[c]) <= Math.abs(p2 - pxy[c])
+					: Math.abs(z1 - pzy[c]) <= Math.abs(z2 - pzy[c]);
 
-						var rawZy = Math.abs(pzy[c]);
-						while (rawZy > 270) rawZy -= 360;
-						rawZy = Math.abs(rawZy);
+				var targetPxy = useFirst ? p1 : p2;
+				var targetPzy = useFirst ? z1 : z2;
 
-						var cosP;
-						if (cosP_cosZ >= 0) {
-							cosP = (rawXy > 90 && rawZy > 90) ? -absCosP : absCosP;
-						} else if (rawZy > 90) {
-							cosP = absCosP;
-						} else if (rawXy > 90) {
-							cosP = -absCosP;
-						} else {
-							cosP = absCosP;
-						}
-
-						var sinZ = cosP_sinZ / cosP;
-						var cosZ = cosP_cosZ / cosP;
-
-						if (Math.abs(cosP_cosZ) > 0.05) {
-							targetPzy = Math.atan2(sinZ, cosZ) * (180 / Math.PI);
-						}
-						targetPxy = Math.atan2(sinP, cosP) * (180 / Math.PI);
-						validTarget = true;
+				// [NEW] Tip-over logic: Prevents balancing indefinitely on nose/tail
+				if (wtouch[c] && Math.abs(mcos(pxy[c])) > 0.5) {
+					var z = targetPzy;
+					while (z > 180) z -= 360;
+					while (z <= -180) z += 360;
+					var lean = Math.abs(z) - 90;
+					if (Math.abs(lean) < 15) {
+						var away = lean > 0 ? 1 : -1;
+						targetPzy += (z >= 0 ? away : -away) * 9 * physicsMultiplier;
 					}
 				}
 
-				if (validTarget) {
-					while (targetPxy - pxy[c] > 180) targetPxy -= 360;
-					while (targetPxy - pxy[c] < -180) targetPxy += 360;
-					while (targetPzy - pzy[c] > 180) targetPzy -= 360;
-					while (targetPzy - pzy[c] < -180) targetPzy += 360;
+				// Determine final rotational deltas
+				var diffPzy = targetPzy - pzy[c];
+				var diffPxy = targetPxy - pxy[c];
 
-					var diffPzy = targetPzy - pzy[c];
-					var diffPxy = targetPxy - pxy[c];
+				// Cap the maximum rotation per frame to prevent violent snaps
+				var maxSnap = 100.0 * physicsMultiplier; 
+				if (diffPzy > maxSnap) diffPzy = maxSnap;
+				if (diffPzy < -maxSnap) diffPzy = -maxSnap;
+				if (diffPxy > maxSnap) diffPxy = maxSnap;
+				if (diffPxy < -maxSnap) diffPxy = -maxSnap;
 
-					var maxSnap = 15.0 * physicsMultiplier; 
-					if (diffPzy > maxSnap) diffPzy = maxSnap;
-					if (diffPzy < -maxSnap) diffPzy = -maxSnap;
-					if (diffPxy > maxSnap) diffPxy = maxSnap;
-					if (diffPxy < -maxSnap) diffPxy = -maxSnap;
+				// Interpolate smoothly (Fixes the 30Hz suspension oscillation!)
+				var smoothRate = 0.65 * physicsMultiplier; 
+				if (smoothRate > 1.0) smoothRate = 1.0;
 
-					var smoothRate = 0.65 * physicsMultiplier; 
-					if (smoothRate > 1.0) smoothRate = 1.0;
-
-					// Modern physics directly applies rotation here
-					pzy[c] += diffPzy * smoothRate;
-					pxy[c] += diffPxy * smoothRate;
-				}
+				pzy[c] += diffPzy * smoothRate;
+				pxy[c] += diffPxy * smoothRate;
 			} else {
 				// --- ORIGINAL 2004 PHYSICS (Ramps) ---
 				var mlt = 0;
@@ -10681,6 +11642,7 @@ function drive() {
 				}
 			}
 		}
+		// ---------------------------------------
 		if (spinlocate) {
 			var dxz = Math.abs(car[c].xz + 45);
 			while (dxz > 180) {
@@ -12354,7 +13316,7 @@ var firstinterplay = true;
 function playMainMenuMusic() {
 	stageMusicPlaying = false;
 	window.chiptune.config.stereoSeparation = 0;
-	interaud = window.chiptune.load("data/music/rocka_och_runka.mod");
+	interaud = window.chiptune.load("data/music/dreams_of_glory.s3m");
 	try {
 		if (interaudstat == 0) {
 
@@ -12388,7 +13350,15 @@ function playStageMusic() {
 	stageMusicPlaying = true;
 	try {
 		var playedbefore = false;
-		if (laststageaud != cp.stage) {
+		// --- NEW: Custom Music Override ---
+		if (window.customMusicURL) {
+			stageaud = window.chiptune.load(window.customMusicURL);
+			stageaud.volume = 1;
+			stageaud.loop = true;
+			laststageaud = -999; // Force standard music to reload when we switch away!
+		} 
+		// ----------------------------------
+		else if (laststageaud != cp.stage) {
 			//stageaud = window.chiptune.load("data/music/stage" + cp.stage + ".mod");
 			stageaud = window.chiptune.load("data/music/" + stageSoundTrackName);
 			stageaud.volume = 1;
@@ -15255,9 +16225,22 @@ function drawcarselect() {
 		rd.textBaseline = "middle";
 		rd.strokeStyle = "#001A78";
 		rd.lineWidth = (10 * avm);
-		rd.strokeText(carDefinition.names[sel[0]], (640 * mw), (120 * mh));
+		rd.strokeText(carDefinition.names[sel[0]], (640 * mw), (100 * mh));
 		rd.fillStyle = "#C1EEFF";
-		rd.fillText(carDefinition.names[sel[0]], (640 * mw), (120 * mh));
+		rd.fillText(carDefinition.names[sel[0]], (640 * mw), (100 * mh));
+		
+		if (carDefinition.author[sel[0]]) {
+			rd.letterSpacing = "1px";
+			rd.font = "" + (11 * (mh + mw)) + "px verd";
+			rd.textAlign = "center";
+			rd.textBaseline = "middle";
+			rd.lineWidth = (4 * avm);
+			rd.strokeStyle = "#000000";
+			rd.strokeText("Creator: " + carDefinition.author[sel[0]], (640 * mw), (135 * mh));
+			rd.fillStyle = "#00A0ff";
+			rd.fillText("Creator: " + carDefinition.author[sel[0]], (640 * mw), (135 * mh));
+		}
+		
 		if (u[0].right) {
 			if (sel[0] != 18) {
 				nextc = 1;
@@ -15273,13 +16256,13 @@ function drawcarselect() {
 			u[0].left = false;
 		}
 		if (sel[0] != 0) {
-			if (drawbutton(1, (lefy + (120 * avm)), (430 * mh), 140, 47, "#FF1301", "#FF8A01", "#780800", "#784100", 3, " Prev", 15, 0.9, btimg[3], 0.9, false)) {
+			if (drawbutton(1, (lefy + (120 * avm)), (430 * mh), 140, 47, "#313100", "#313100", "#737329", "#000000", 3, " Prev", 15, 0.9, btimg[3], 0.9, false, "classic", 1, true, "#FFBD10")) {
 				nextc = -1;
 				flyout = 2;
 			}
 		}
 		if (sel[0] != 18) {
-			if (drawbutton(2, (rigy - (120 * avm)), (430 * mh), 140, 47, "#FF1301", "#FF8A01", "#780800", "#784100", 0, "Next ", 15, 0.9, btimg[2], 0.9, false)) {
+			if (drawbutton(2, (rigy - (120 * avm)), (430 * mh), 140, 47, "#FF1301", "#FF8A01", "#780800", "#784100", 0, "Next ", 15, 0.9, btimg[2], 0.9, false, "classic")) {
 				nextc = 1;
 				flyout = 2;
 			}
@@ -15293,6 +16276,7 @@ function drawcarselect() {
 		if ((sel[0] >= 11) && (unlocked <= ((sel[0] - 10) * 2))) {
 			carIsLockedToStage = ((sel[0] - 10) * 2);
 		}
+		
 		if (carIsLockedToStage <= 0) {
 			rd.letterSpacing = "1px";
 			rd.font = "" + (11 * (mh + mw)) + "px adventure";
@@ -15695,6 +16679,7 @@ function drawstageselect() {
 			var rgb3 = hslToRgb((hsl[0] - 0.05), 1, 0.2);
 			var rgb4 = hslToRgb((hsl[0] + 0.05), 1, 0.2);
 			if (u[0].right) {
+				clearCustomStageData();
 				if (cp.stage < 17) {
 					if (cp.stage != unlocked) {
 						cp.stage++;
@@ -15711,6 +16696,7 @@ function drawstageselect() {
 				u[0].right = false;
 			}
 			if (u[0].left) {
+				clearCustomStageData();
 				if (cp.stage > 1) {
 					cp.stage--;
 					stageload = -1;
@@ -15730,17 +16716,20 @@ function drawstageselect() {
 				u[0].left = false;
 			}
 			if ((drawbutton(9, (210 * avm), (130 * mh), 220, 56, "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")", "rgb(" + rgb2[0] + "," + rgb2[1] + "," + rgb2[2] + ")", "rgb(" + rgb3[0] + "," + rgb3[1] + "," + rgb3[2] + ")", "rgb(" + rgb4[0] + "," + rgb4[1] + "," + rgb4[2] + ")", 3, " Car Select", 15, 0.7, btimg[5], 0.7, false)) || (escape)) {
+				clearCustomStageData();
 				GoBackVarFix();
 			}
 			if (cp.stage > 1) {
-				if (drawbutton(3, (190 * avm), (360 * mh), 140, 47, "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")", "rgb(" + rgb2[0] + "," + rgb2[1] + "," + rgb2[2] + ")", "rgb(" + rgb3[0] + "," + rgb3[1] + "," + rgb3[2] + ")", "rgb(" + rgb4[0] + "," + rgb4[1] + "," + rgb4[2] + ")", 3, " Prev", 15, 0.9, btimg[3], 0.9, false)) {
+				if (drawbutton(3, (190 * avm), (360 * mh), 140, 47, "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")", "rgb(" + rgb2[0] + "," + rgb2[1] + "," + rgb2[2] + ")", "rgb(" + rgb3[0] + "," + rgb3[1] + "," + rgb3[2] + ")", "rgb(" + rgb4[0] + "," + rgb4[1] + "," + rgb4[2] + ")", 3, " Prev", 15, 0.9, btimg[3], 0.9, false, "classic")) {
+					clearCustomStageData();
 					cp.stage--;
 					stageload = -1;
 					flkun = 1;
 				}
 			}
 			if (cp.stage < 17) {
-				if (drawbutton(2, (canw - (190 * avm)), (360 * mh), 140, 47, "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")", "rgb(" + rgb2[0] + "," + rgb2[1] + "," + rgb2[2] + ")", "rgb(" + rgb3[0] + "," + rgb3[1] + "," + rgb3[2] + ")", "rgb(" + rgb4[0] + "," + rgb4[1] + "," + rgb4[2] + ")", 0, "Next ", 15, 0.9, btimg[2], 0.9, false)) {
+				if (drawbutton(2, (canw - (190 * avm)), (360 * mh), 140, 47, "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")", "rgb(" + rgb2[0] + "," + rgb2[1] + "," + rgb2[2] + ")", "rgb(" + rgb3[0] + "," + rgb3[1] + "," + rgb3[2] + ")", "rgb(" + rgb4[0] + "," + rgb4[1] + "," + rgb4[2] + ")", 0, "Next ", 15, 0.9, btimg[2], 0.9, false, "classic")) {
+					clearCustomStageData();
 					if (cp.stage != unlocked) {
 						cp.stage++;
 						stageload = -1;
@@ -15959,7 +16948,7 @@ function drawloading() {
 		perc = 0.076;
 	}
 	rd.lineWidth = (4 * avm);
-	drawcoolrect((640 * mw), (320 * mh), 300, 30, "#FF3D01", "#FFB401", "#6DCA00", perc);
+	drawcoolrect((640 * mw), (320 * mh), 300, 30, "#FF3D01", "#FFB401", "#6DCA00", perc, "rectangle");
 	rd.font = "18px adventure";
 	rd.letterSpacing = "1px";
 	rd.fillStyle = "#15190D";
@@ -16332,22 +17321,40 @@ function drawbarSimple(xb, yb, cb1, cb2, cbf, fct) {
 }
 
 var wasonit = [0, 0, 0, 0];
-function drawbutton(onx, xb, yb, wb, hb, cb1, cb2, cb3, cb4, typ, txt, fz, opa, img, iopa, flak) {
+// NEW OPTIONAL PARAMETERS: 
+// 'style' (0 = rLit, 1 = rectangle, 2 = classic (pill style nfm2) )
+// 'outlineWidth' (Thickness of the stroke in pixels, e.g., 2, 4, 5)
+// 'disableShadow' (Set to true to turn off the faux-3D offset shadow)
+function drawbutton(onx, xb, yb, wb, hb, cb1, cb2, cb3, cb4, typ, txt, fz, opa, img, iopa, flak, style, outlineWidth, disableShadow, textColour) {
+	if (style == "rectangle") style = 1;
+	if (style == "classic") style = 2;
 	wb = (wb * avm);
 	hb = (hb * avm);
-	var xbd = (xb - (wb * 0.5) + (5 * avm));
-	var ybd = (yb + (4 * avm));
+	
+	// Cleanly define the Main Button and Shadow coordinates
+	var mainX = xb - (wb * 0.5);
+	var mainY = yb;
+	var shadowX = mainX + (5 * avm);
+	var shadowY = mainY + (4 * avm);
+	
 	var clknow = false;
 	var hasonx = false;
+	
 	var mnms = nms;
 	if (mnms < 1) {
 		mnms = 1;
 	}
+	
+	// --- 1. TOUCH/MOUSE DETECTION ---
+	var hitXMin = (!style) ? mainX - (hb * 0.3) : mainX;
+	var hitXMax = (!style) ? mainX + wb + (hb * 0.3) : mainX + wb;
+
 	for (var i = 0; i < mnms; i++) {
 		var dpr = window.devicePixelRatio || 1;
 		var touchX = xm[i] * dpr;
 		var touchY = ym[i] * dpr;
-		if ((touchX > (xbd - (hb * 0.3))) && (touchX < (xbd + wb + (hb * 0.3))) && (touchY > ybd) && (touchY < (ybd + hb))) {
+		
+		if (touchX > hitXMin && touchX < hitXMax && touchY > mainY && touchY < mainY + hb) {
 			if (mdown) {
 				wasonit[i] = onx;
 				hasonx = true;
@@ -16363,46 +17370,69 @@ function drawbutton(onx, xb, yb, wb, hb, cb1, cb2, cb3, cb4, typ, txt, fz, opa, 
 			}
 		}
 	}
+	
 	var flwu = 2;
 	var flhu = 0.5;
 	if (flak) {
 		flwu = flw;
 		flhu = flh;
 	}
-	if (!hasonx) {
-		var grd = rd.createLinearGradient(xbd, (ybd - (hb * 0.5)), (xbd + (wb * 0.5 * flwu)), (ybd - (hb * 0.5) + (hb * flhu)));
-		grd.addColorStop(0, cb3);
-		grd.addColorStop(1, cb4);
-		rd.fillStyle = grd;
+	
+	// --- HELPER: Draws the requested path shape ---
+	function buildButtonPath(x, y, w, h) {
 		rd.beginPath();
-		rd.moveTo(xbd, ybd);
-		rd.lineTo((xbd - (hb * 0.3)), (ybd + (hb * 0.3334)));
-		rd.lineTo((xbd - (hb * 0.05)), (ybd + (hb * 0.9)));
-		rd.lineTo((xbd + (hb * 0.1)), (ybd + hb));
-		rd.lineTo((xbd + wb), (ybd + hb));
-		rd.lineTo((xbd + wb + (hb * 0.3)), (ybd + (hb * 0.6667)));
-		rd.lineTo((xbd + wb + (hb * 0.05)), (ybd + (hb * 0.1)));
-		rd.lineTo((xbd + wb - (hb * 0.1)), ybd);
+		if (style === 1) {
+			rd.rect(x, y, w, h); // Rectangle
+		} else if (style === 2) {
+			var r = h * 0.5; // Pill
+			rd.arc(x + r, y + r, r, Math.PI / 2, Math.PI * 1.5);
+			rd.arc(x + w - r, y + r, r, Math.PI * 1.5, Math.PI / 2);
+		} else {
+			// Classic NFM Jagged Polygon
+			rd.moveTo(x, y);
+			rd.lineTo((x - (h * 0.3)), (y + (h * 0.3334)));
+			rd.lineTo((x - (h * 0.05)), (y + (h * 0.9)));
+			rd.lineTo((x + (h * 0.1)), (y + h));
+			rd.lineTo((x + w), (y + h));
+			rd.lineTo((x + w + (h * 0.3)), (y + (h * 0.6667)));
+			rd.lineTo((x + w + (h * 0.05)), (y + (h * 0.1)));
+			rd.lineTo((x + w - (h * 0.1)), y);
+		}
 		rd.closePath();
-		rd.fill();
-		xbd = (xb - (wb * 0.5));
-		ybd = yb;
 	}
-	var grd = rd.createLinearGradient(xbd, (ybd - (hb * 0.5)), (xbd + (wb * 0.5 * flwu)), (ybd - (hb * 0.5) + (hb * flhu)));
+	
+	// --- 2. DRAW DROP SHADOW (Faux-3D) ---
+	// If the mouse isn't clicking it, AND we didn't disable the shadow...
+	if (!hasonx && !disableShadow) {
+		var shadowGrd = rd.createLinearGradient(shadowX, shadowY - (hb * 0.5), shadowX + (wb * 0.5 * flwu), shadowY - (hb * 0.5) + (hb * flhu));
+		shadowGrd.addColorStop(0, cb3);
+		shadowGrd.addColorStop(1, cb4);
+		rd.fillStyle = shadowGrd;
+		
+		buildButtonPath(shadowX, shadowY, wb, hb);
+		rd.fill();
+	}
+	
+	// --- 3. DRAW MAIN BUTTON ---
+	var grd = rd.createLinearGradient(mainX, mainY - (hb * 0.5), mainX + (wb * flwu * 0.5), mainY - (hb * 0.5) + (hb * flhu * 2.0));
 	grd.addColorStop(0, cb1);
 	grd.addColorStop(1, cb2);
 	rd.fillStyle = grd;
-	rd.beginPath();
-	rd.moveTo(xbd, ybd);
-	rd.lineTo((xbd - (hb * 0.3)), (ybd + (hb * 0.3334)));
-	rd.lineTo((xbd - (hb * 0.05)), (ybd + (hb * 0.9)));
-	rd.lineTo((xbd + (hb * 0.1)), (ybd + hb));
-	rd.lineTo((xbd + wb), (ybd + hb));
-	rd.lineTo((xbd + wb + (hb * 0.3)), (ybd + (hb * 0.6667)));
-	rd.lineTo((xbd + wb + (hb * 0.05)), (ybd + (hb * 0.1)));
-	rd.lineTo((xbd + wb - (hb * 0.1)), ybd);
-	rd.closePath();
+	
+	buildButtonPath(mainX, mainY, wb, hb);
 	rd.fill();
+	
+	// --- 4. DRAW SOLID OUTLINE ---
+	if (outlineWidth > 0) {
+		// Multiply by 'avm' so the stroke scales perfectly with High-DPI displays!
+		rd.lineWidth = outlineWidth * avm; 
+		
+		// Use the 3rd color parameter (cb3) as the solid outline color
+		rd.strokeStyle = cb3; 
+		rd.stroke();
+	}
+	
+	// --- 5. DRAW TEXT AND ICONS (Unchanged) ---
 	var wti = 0;
 	if (typ == 0 || typ == 3) {
 		rd.font = "" + (fz * (mh + mw)) + "px adventure";
@@ -16417,30 +17447,32 @@ function drawbutton(onx, xb, yb, wb, hb, cb1, cb2, cb3, cb4, typ, txt, fz, opa, 
 	if (typ == 2) {
 		wti = (img.width * avm * rdres);
 	}
+	
 	if (typ == 0 || typ == 1) {
 		rd.textBaseline = "middle";
 		rd.textAlign = "left";
-		rd.fillStyle = "#000000";
+		rd.fillStyle = textColour || "#000000"; // Defaults to black if no color is provided!
 		rd.globalAlpha = opa;
-		rd.fillText(txt, (xbd + (wb * 0.5) - (wti * 0.5) + (fz * avm * 0.3)), (ybd + (hb * 0.5) - (fz * avm * 0.25)));
+		rd.fillText(txt, (mainX + (wb * 0.5) - (wti * 0.5) + (fz * avm * 0.3)), (mainY + (hb * 0.5) - (fz * avm * 0.25)));
 		rd.globalAlpha = 1;
 	}
 	if (typ == 0 || typ == 2) {
 		rd.globalAlpha = iopa;
-		rd.drawImage(img, (xbd + (wb * 0.5) + (wti * 0.5) - (img.width * avm * rdres)), (ybd + (hb * 0.5) - (img.height * avm * 0.5 * rdres)), (img.width * avm * rdres), (img.height * avm * rdres));
+		rd.drawImage(img, (mainX + (wb * 0.5) + (wti * 0.5) - (img.width * avm * rdres)), (mainY + (hb * 0.5) - (img.height * avm * 0.5 * rdres)), (img.width * avm * rdres), (img.height * avm * rdres));
 		rd.globalAlpha = 1;
 	}
 	if (typ == 3) {
 		rd.globalAlpha = iopa;
-		rd.drawImage(img, (xbd + (wb * 0.5) - (wti * 0.5)), (ybd + (hb * 0.5) - (img.height * avm * 0.5 * rdres)), (img.width * avm * rdres), (img.height * avm * rdres));
+		rd.drawImage(img, (mainX + (wb * 0.5) - (wti * 0.5)), (mainY + (hb * 0.5) - (img.height * avm * 0.5 * rdres)), (img.width * avm * rdres), (img.height * avm * rdres));
 		rd.globalAlpha = 1;
 		rd.textBaseline = "middle";
 		rd.textAlign = "left";
-		rd.fillStyle = "#000000";
+		rd.fillStyle = textColour || "#000000"; // Defaults to black if no color is provided!
 		rd.globalAlpha = opa;
-		rd.fillText(txt, (xbd + (wb * 0.5) + (wti * 0.5) - rd.measureText(txt).width - (fz * avm * 0.3)), (ybd + (hb * 0.5) - (fz * avm * 0.25)));
+		rd.fillText(txt, (mainX + (wb * 0.5) + (wti * 0.5) - rd.measureText(txt).width - (fz * avm * 0.3)), (mainY + (hb * 0.5) - (fz * avm * 0.25)));
 		rd.globalAlpha = 1;
 	}
+	
 	return clknow;
 }
 function oncla(onx, xa, ya, wa, ha) {
@@ -16471,40 +17503,70 @@ function oncla(onx, xa, ya, wa, ha) {
 	}
 	return oncl;
 }
-function drawcoolrect(xb, yb, wb, hb, cb1, cb2, cbs, per) {
+
+// NEW OPTIONAL PARAMETER: 'style' (0/undefined = Classic, 1 = Rectangle)
+function drawcoolrect(xb, yb, wb, hb, cb1, cb2, cbs, per, style) {
+	if (style == "rectangle") style = 1;
 	wb = (wb * avm);
 	hb = (hb * avm);
 	var xbd = (xb - (wb * 0.5));
 	var ybd = yb;
-	var grd = rd.createLinearGradient(xbd, (ybd - (hb * 0.5)), (xbd + wb), (ybd + (hb * 0.5)));
-	grd.addColorStop(0, cb1);
-	grd.addColorStop(1, cb2);
-	rd.fillStyle = grd;
-	rd.beginPath();
-	rd.moveTo(xbd, ybd);
-	rd.lineTo((xbd - (hb * 0.3)), (ybd + (hb * 0.3334)));
-	rd.lineTo((xbd - (hb * 0.05)), (ybd + (hb * 0.9)));
-	rd.lineTo((xbd + (hb * 0.1)), (ybd + hb));
-	rd.lineTo((xbd + (wb * per)), (ybd + hb));
-	rd.lineTo((xbd + (wb * per) + (hb * 0.3)), (ybd + (hb * 0.6667)));
-	rd.lineTo((xbd + (wb * per) + (hb * 0.05)), (ybd + (hb * 0.1)));
-	rd.lineTo((xbd + (wb * per) - (hb * 0.1)), ybd);
-	rd.closePath();
-	rd.fill();
-	rd.lineWidth = (3 * avm);
-	rd.strokeStyle = cbs;
-	rd.beginPath();
-	rd.moveTo(xbd, ybd);
-	rd.lineTo((xbd - (hb * 0.3)), (ybd + (hb * 0.3334)));
-	rd.lineTo((xbd - (hb * 0.05)), (ybd + (hb * 0.9)));
-	rd.lineTo((xbd + (hb * 0.1)), (ybd + hb));
-	rd.lineTo((xbd + wb), (ybd + hb));
-	rd.lineTo((xbd + wb + (hb * 0.3)), (ybd + (hb * 0.6667)));
-	rd.lineTo((xbd + wb + (hb * 0.05)), (ybd + (hb * 0.1)));
-	rd.lineTo((xbd + wb - (hb * 0.1)), ybd);
-	rd.closePath();
-	rd.stroke();
+
+	if (style === 1) {
+		// --- STYLE 1: CLEAN RECTANGLE ---
+		// Gradient falls perfectly from top to bottom
+		//var grd = rd.createLinearGradient(xbd, ybd, xbd, ybd + hb);
+		var grd = rd.createLinearGradient(xbd, (ybd - (hb * 0.5)), (xbd + wb), (ybd + (hb * 0.5))); //horizontal
+		grd.addColorStop(0, cb1);
+		grd.addColorStop(1, cb2);
+		rd.fillStyle = grd;
+		
+		// Fill inner bar based on percentage
+		rd.fillRect(xbd, ybd, wb * per, hb);
+		
+		// Stroke the max-width boundary
+		rd.lineWidth = (3 * avm);
+		rd.strokeStyle = cbs;
+		rd.strokeRect(xbd, ybd, wb, hb);
+		
+	} else {
+		// --- STYLE 0 / DEFAULT: CLASSIC NFM JAGGED POLYGON ---
+		// Gradient stretches diagonally to match the slanted edges
+		var grd = rd.createLinearGradient(xbd, (ybd - (hb * 0.5)), (xbd + wb), (ybd + (hb * 0.5)));
+		grd.addColorStop(0, cb1);
+		grd.addColorStop(1, cb2);
+		rd.fillStyle = grd;
+		
+		// Fill inner bar based on percentage
+		rd.beginPath();
+		rd.moveTo(xbd, ybd);
+		rd.lineTo((xbd - (hb * 0.3)), (ybd + (hb * 0.3334)));
+		rd.lineTo((xbd - (hb * 0.05)), (ybd + (hb * 0.9)));
+		rd.lineTo((xbd + (hb * 0.1)), (ybd + hb));
+		rd.lineTo((xbd + (wb * per)), (ybd + hb));
+		rd.lineTo((xbd + (wb * per) + (hb * 0.3)), (ybd + (hb * 0.6667)));
+		rd.lineTo((xbd + (wb * per) + (hb * 0.05)), (ybd + (hb * 0.1)));
+		rd.lineTo((xbd + (wb * per) - (hb * 0.1)), ybd);
+		rd.closePath();
+		rd.fill();
+		
+		// Stroke the max-width boundary
+		rd.lineWidth = (3 * avm);
+		rd.strokeStyle = cbs;
+		rd.beginPath();
+		rd.moveTo(xbd, ybd);
+		rd.lineTo((xbd - (hb * 0.3)), (ybd + (hb * 0.3334)));
+		rd.lineTo((xbd - (hb * 0.05)), (ybd + (hb * 0.9)));
+		rd.lineTo((xbd + (hb * 0.1)), (ybd + hb));
+		rd.lineTo((xbd + wb), (ybd + hb));
+		rd.lineTo((xbd + wb + (hb * 0.3)), (ybd + (hb * 0.6667)));
+		rd.lineTo((xbd + wb + (hb * 0.05)), (ybd + (hb * 0.1)));
+		rd.lineTo((xbd + wb - (hb * 0.1)), ybd);
+		rd.closePath();
+		rd.stroke();
+	}
 }
+
 function createbordo() {
 	for (var i = 0; i < 16; i++) {
 		xsp[i] = (50 + (i * 73.75) + (Math.random() * 60) - 30);
@@ -17438,10 +18500,33 @@ function generateProceduralEnvironment(skyc, fogc, cloudsc) {
 		return (javaY * -0.1) + 25.0 + window.GLOBAL_GROUND_HEIGHT_OFFSET;
 	}
 
-	var javaMaxr = Math.round(-(limr - 5) * 10);
-	var javaMaxl = Math.round(-(liml + 5) * 10);
-	var javaMaxt = Math.round((limt + 5) * 10);
-	var javaMaxb = Math.round((limb - 5) * 10);
+	// --- DYNAMIC TRACK BOUNDARY CALCULATION ---
+	// Instead of relying on hardcoded limr/liml wall values, we dynamically 
+	// scan every single placed piece to find the true bounding box of the track!
+	var javaMaxr = -999999, javaMaxl = 999999;
+	var javaMaxt = -999999, javaMaxb = 999999;
+	
+	if (nb === 0) {
+		// Fallback size if the stage has literally 0 pieces
+		javaMaxl = -4800; javaMaxr = 4800;
+		javaMaxb = -4800; javaMaxt = 4800;
+	} else {
+		for(var i = 0; i < nb; i++) {
+			var objX = -(obo[i].x * 10);
+			var objZ = (obo[i].z * 10);
+			if (objX > javaMaxr) javaMaxr = objX;
+			if (objX < javaMaxl) javaMaxl = objX;
+			if (objZ > javaMaxt) javaMaxt = objZ;
+			if (objZ < javaMaxb) javaMaxb = objZ;
+		}
+	}
+	
+	// Add generous padding so the procedural scenery easily covers the entire track area!
+	javaMaxr += 8000;
+	javaMaxl -= 8000;
+	javaMaxt += 8000;
+	javaMaxb -= 8000;
+	// ------------------------------------------
 
 	var cgrnd = window.stageGroundColor || [150, 150, 150];
 	
@@ -17528,6 +18613,7 @@ function generateProceduralEnvironment(skyc, fogc, cloudsc) {
 	applyBuffers(window.proceduralBaseFloor, bVerts, bColors, bIndices, 4);
 
 	// --- 1b. GENERATE DETAILED GROUND POLYS ---
+	if (window.stageHasPolys) {
 	var gVerts = [], gColors = [], gIndices = [], gVertCount = 0;
 
 	// INVISIBLE STRUCTURAL PADDING (Fixes WebGL dropping the mesh)
@@ -17550,27 +18636,43 @@ function generateProceduralEnvironment(skyc, fogc, cloudsc) {
 		gIndices.push(baseIdx, baseIdx + 8, baseIdx + 1);
 	}
 	
+	// Translate the Modder's NFMM Texture Mix (0 to 100) into a float
+	var mixF = window.stagePolysMix !== -1 ? (window.stagePolysMix / 100.0 * 0.1) : 1.0;
+	
 	for (var loop = 0; loop < 2; loop++) {
-		for (var i = 0; i < nrw * ncl; i++) {
-			// Bake the Mix Weights! (R = Polys, G = Ground)
-			var pW = pcv[i] / (loop===0 ? 2.0 : 1.0);
-			var gW = (loop===0 ? 1.0 : 0.0) / (loop===0 ? 2.0 : 1.0);
-			var pts = [], cx = 0, cz = 0;
-			for (var j = 0; j < 8; j++) {
-				var px = Math.floor((loop===0 ? (ogpx[i*8+j]*pvr[i*8+j]) : ogpx[i*8+j]) + cgpx[i]);
-				var pz = Math.floor((loop===0 ? (ogpz[i*8+j]*pvr[i*8+j]) : ogpz[i*8+j]) + cgpz[i]);
-				pts.push([px, 250, pz]);
-				cx += px; cz += pz;
+			for (var i = 0; i < nrw * ncl; i++) {
+				// Base procedural weights
+				var pW = pcv[i] / (loop===0 ? 2.0 : 1.0);
+				var gW = (loop===0 ? 1.0 : 0.0) / (loop===0 ? 2.0 : 1.0);
+				
+				// --- NEW TEXTURE BLEND MATH ---
+				// If a mix was provided, bleed the ground weight dynamically into the poly weight!
+				if (window.stagePolysMix !== -1) {
+					var oldPW = pW;
+					pW = oldPW * mixF;
+					gW = gW + (oldPW * (1.0 - mixF));
+				}
+				
+				var pts = [], cx = 0, cz = 0;
+				for (var j = 0; j < 8; j++) {
+					var px = Math.floor((loop===0 ? (ogpx[i*8+j]*pvr[i*8+j]) : ogpx[i*8+j]) + cgpx[i]);
+					var pz = Math.floor((loop===0 ? (ogpz[i*8+j]*pvr[i*8+j]) : ogpz[i*8+j]) + cgpz[i]);
+					pts.push([px, 250, pz]);
+					cx += px; cz += pz;
+				}
+				pushGroundFan(cx/8, 250, cz/8, pts, pW, gW);
 			}
-			pushGroundFan(cx/8, 250, cz/8, pts, pW, gW);
 		}
-	}
 	ground.disableFog = false;
 	applyBuffers(ground, gVerts, gColors, gIndices, gVertCount);
+	} else {
+		ground.loaded = 0; // Completely bypass drawing!
+	}
 
 	// ========================================================
 	// 2. GENERATE CLOUDS
 	// ========================================================
+	if (window.stageHasClouds) {
 	var cVerts = [], cColors = [], cIndices = [], cVertCount = 0;
 	var cRng = new URandom(73); 
 	
@@ -17677,10 +18779,14 @@ function generateProceduralEnvironment(skyc, fogc, cloudsc) {
 	}
 	proceduralClouds.disableFog = true;
 	applyBuffers(proceduralClouds, cVerts, cColors, cIndices, cVertCount);
+	} else {
+		proceduralClouds.loaded = 0;
+	}
 
 	// ========================================================
 	// 3. GENERATE MOUNTAINS
 	// ========================================================
+	if (window.stageHasMountains) {
 	var mVerts = [], mColors = [], mIndices = [], mVertCount = 0;
 	var mRng = new URandom(73); 
 	var nmt = Math.floor(20.0 + 10.0 * mRng.NextDouble()); 
@@ -17766,6 +18872,9 @@ function generateProceduralEnvironment(skyc, fogc, cloudsc) {
 	}
 	proceduralMountains.disableFog = true;
 	applyBuffers(proceduralMountains, mVerts, mColors, mIndices, mVertCount);
+	} else {
+		proceduralMountains.loaded = 0;
+	}
 
 	// ========================================================
 	// 4. GENERATE SKYDOM (The True V-Wedge Illusion)
@@ -17776,10 +18885,23 @@ function generateProceduralEnvironment(skyc, fogc, cloudsc) {
 	var skyDarkR = 0.985; 
 	var skyDarkG = 0.985;
 	var skyDarkB = 0.985; 
-	var fogMixRatio = 0.65;
+	var fogMixRatio = 0.40;
 	var fogStartHeight = -400.0; // Negative goes UP. Higher (-800) = Overcast. Lower (-50) = Fog hugs the horizon.
 	
 	var skyDarkSpread = 3500.0; // Lower = Darkens higher up. Higher = Darkens closer to the horizon.
+	// -------------------------------------
+	
+	// --- DYNAMIC WEATHER SCALING ---
+	var baselineDist = 20700.0;
+	var heightScale = 0.07; 
+	
+	// Calculate how high the fog wants to climb
+	var fogStartHeight = -100.0 - ((baselineDist - fogdist) * heightScale); 
+	
+	// FIX: Cap the fog so it can NEVER climb past the pure sky layer!
+	// The pure sky anchor is located at -1000 (skyBaseHeight - 700).
+	// We use Math.max because negative numbers go UP, so we prevent it from being "more negative" than -1000!
+	fogStartHeight = Math.max(fogStartHeight, -150.0);
 	// -------------------------------------
 
 	function pushSkyWedge(y1, z1, y2, z2, l1, l2) {
@@ -17807,36 +18929,43 @@ function generateProceduralEnvironment(skyc, fogc, cloudsc) {
 
 	var layers = [];
 	
-	// Zenith Layer (Pulled massively behind/above the camera to open the top of the "V" shape)
+	// Zenith Layer (Top of the "V")
 	var zR = Math.pow(skyDarkR, 19), zG = Math.pow(skyDarkG, 19), zB = Math.pow(skyDarkB, 19);
 	layers.push({ y: -500.0, z: -500.0, skyM: [zR, zG, zB], fogW: 0.0, grndW: 0.0 });
 
+	// --- 1. FIXED SKY DARKENING ---
+	// Uses a fixed baseline (-300) so the dark zenith never moves, regardless of weather!
+	var skyBaseHeight = -1400.0; 
+
 	for (var i = 19; i >= 1; --i) {
-		var oY = fogStartHeight - 700 - i * 70, oZ = skyDarkSpread;
+		var oY = skyBaseHeight - i * 70, oZ = skyDarkSpread; 
 		var dist = Math.sqrt(oY*oY + oZ*oZ);
 		var sR = Math.pow(skyDarkR, i), sG = Math.pow(skyDarkG, i), sB = Math.pow(skyDarkB, i);
 		layers.push({ y: (oY/dist)*100, z: (oZ/dist)*100, skyM: [sR, sG, sB], fogW: 0.0, grndW: 0.0 });
 	}
 
-	var oY = fogStartHeight, oZ = skyDarkSpread;
+	// Pure Sky Anchor (The barrier between the dark zenith and the fog)
+	var oY = skyBaseHeight, oZ = skyDarkSpread; 
 	var dist = Math.sqrt(oY*oY + oZ*oZ);
 	layers.push({ y: (oY/dist)*100, z: (oZ/dist)*100, skyM: [1.0, 1.0, 1.0], fogW: 0.0, grndW: 0.0 });
 
+	// --- 2. DYNAMIC FOG MIXING ---
+	// Uses 'fogStartHeight'. When fog gets thicker, this layer rises up, 
+	// organically filling the gap between the horizon and the fixed Zenith!
 	for (var i = 0; i < 16; ++i) {
-		var oY2 = fogStartHeight, oZ2 = (10700 / 2.5) * (i + 1);
+		var oY2 = fogStartHeight, oZ2 = (fogdist / 2.5) * (i + 1);
 		var dist2 = Math.sqrt(oY2*oY2 + oZ2*oZ2);
 		var sW = Math.pow(fogMixRatio, i + 1);
 		var fW = 1.0 - sW;
 		layers.push({ y: (oY2/dist2)*100, z: (oZ2/dist2)*100, skyM: [sW, sW, sW], fogW: fW, grndW: 0.0 });
 	}
 
-	// Horizon (The sharp point of the "V", pushed out perfectly in front of the camera)
-	layers.push({ y: 0.0, z: 100.0, skyM: [0,0,0], fogW: 1.0, grndW: 0.0 }); 
-	layers.push({ y: 5.0, z: 99.8, skyM: [0,0,0], fogW: 1.0, grndW: 0.0 });
-	layers.push({ y: 15.0, z: 98.8, skyM: [0,0,0], fogW: 0.0, grndW: 1.0 }); 
+
+
 	
 	// Nadir (Pulled massively behind/below the camera to close the bottom of the "V")
-	layers.push({ y: 500.0, z: -500.0, skyM: [0,0,0], fogW: 0.0, grndW: 1.0 }); 
+	layers.push({ y: 0.0, z: 100.0, skyM: [0,0,0], fogW: 1.0, grndW: 0.0 }); 
+	layers.push({ y: 500.0, z: -500.0, skyM: [0,0,0], fogW: 1.0, grndW: 0.0 }); 
 
 	for (var i = 0; i < layers.length - 1; ++i) {
 		pushSkyWedge(layers[i].y, layers[i].z, layers[i+1].y, layers[i+1].z, layers[i], layers[i+1]);
