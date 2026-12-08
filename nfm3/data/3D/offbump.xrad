@@ -2,6 +2,7 @@
 # Triangulated exactly matching loadOldRad behavior.
 
 stonecold
+strictshader()
 
 v(-530.0000, -118.0000, 233.0000)
 v(-625.0000, 0.0000, 438.0000)
