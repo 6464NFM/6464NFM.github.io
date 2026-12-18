@@ -5,17 +5,19 @@ rel1 = 0;
 rel2 = 0;
 fixCentreOfGravityForCars = true;
 var forceRedBrakeLights = true; // Forces brake lights to emit pure red light
+var checkpointPolyGlow = true; // Set to true to re-enable next-checkpoint glow on polygons
 stageLightsOn = false;
 NFMWheels = false;
 swapRotationAndY = false;
 stagePieceIDCustomStart = false;
+reLitPowerLoss = false;
 
 var useClassicScrollingBackground = true; 
 var classicBgImageSrc = "data/track.jpg"; 
 var classicBgTint = [1.0, 1.0, 1.0]; 
 
 // ADDED SPEED VARIABLE: Positive = Scrolls Left. Negative = Scrolls Right!
-var classicBgScrollSpeed = 0.01; 
+var classicBgScrollSpeed = 0.0075; 
 
 var classicBgTexture = null;
 var classicBgLoaded = false;
@@ -301,6 +303,8 @@ function seamlessLoad() {
 		engstarted = false;
 		loadeng(sel[0]);
 		inishcars();
+		setwheelspos();
+		if (!window.useRaycastShadows) shadoworks();
 	}
 	if (newCarUp) {
 		newCarUp = false;
@@ -310,6 +314,8 @@ function seamlessLoad() {
 		engstarted = false;
 		loadeng(sel[0]);
 		inishcars();
+		setwheelspos();
+		if (!window.useRaycastShadows) shadoworks();
 	}
 	if (newStageDown) {
 		newStageDown = false;
@@ -2493,14 +2499,18 @@ function setwheelspos() {
 		var cn = car[c].typ;
 		var cRad = carobj[cn];
 		
-		if (!whl[cn]) whl[cn] = [];
-		if (!whl[cn].legacyWheels) whl[cn].legacyWheels = [];
+		if (!car[c].whl) car[c].whl = cRad.visualWheels ? [] : [wheel(), wheel(), wheel(), wheel()];
+		if (!car[c].whl.legacyWheels) car[c].whl.legacyWheels = [];
+		var cWhl = car[c].whl;
 
 		if (cRad.visualWheels) {
+			if (cWhl.legacyWheels.length !== cRad.visualWheels.length) {
+				cWhl.legacyWheels.length = cRad.visualWheels.length;
+			}
 			for (var w = 0; w < cRad.visualWheels.length; w++) {
 				var vw = cRad.visualWheels[w].def;
-				if (!whl[cn].legacyWheels[w]) whl[cn].legacyWheels[w] = { mat: mat4.create() };
-				var lW = whl[cn].legacyWheels[w];
+				if (!cWhl.legacyWheels[w]) cWhl.legacyWheels[w] = { mat: mat4.create() };
+				var lW = cWhl.legacyWheels[w];
 
 				var steer = 0;
 				if (vw.rotates === 11) steer = -car[c].wxz;
@@ -2516,41 +2526,43 @@ function setwheelspos() {
 				mat4.rotate(lW.mat, lW.mat, (car[c].wzy * (Math.PI / 180)), [-1, 0, 0]);
 			}
 		} else {
-			// FULLY RESTORED ORIGINAL 4-WHEEL LOGIC
-			whl[cn][0].x = (car[c].x - (wlx[cn][0] * car[c].mat[0]) - (wly[cn][0] * car[c].mat[4]) + (wlz[cn][0] * car[c].mat[8]));
-			whl[cn][0].y = (car[c].y - (wlx[cn][0] * car[c].mat[1]) - (wly[cn][0] * car[c].mat[5]) + (wlz[cn][0] * car[c].mat[9]));
-			whl[cn][0].z = (car[c].z - (wlx[cn][0] * car[c].mat[2]) - (wly[cn][0] * car[c].mat[6]) + (wlz[cn][0] * car[c].mat[10]));
-			whl[cn][0].mat = mat4.create();
-			for (var k = 0; k < 12; k++) whl[cn][0].mat[k] = car[c].mat[k];
-			mat4.rotate(whl[cn][0].mat, whl[cn][0].mat, ((90 - car[c].wxz) * (Math.PI / 180)), [0, 1, 0]);
-			mat4.rotate(whl[cn][0].mat, whl[cn][0].mat, (car[c].wzy * (Math.PI / 180)), [0, 0, -1]);
+			if (cWhl.length < 4) {
+				for (var j = cWhl.length; j < 4; j++) cWhl[j] = wheel();
+			}
+			cWhl[0].x = (car[c].x - (wlx[cn][0] * car[c].mat[0]) - (wly[cn][0] * car[c].mat[4]) + (wlz[cn][0] * car[c].mat[8]));
+			cWhl[0].y = (car[c].y - (wlx[cn][0] * car[c].mat[1]) - (wly[cn][0] * car[c].mat[5]) + (wlz[cn][0] * car[c].mat[9]));
+			cWhl[0].z = (car[c].z - (wlx[cn][0] * car[c].mat[2]) - (wly[cn][0] * car[c].mat[6]) + (wlz[cn][0] * car[c].mat[10]));
+			if (!cWhl[0].mat) cWhl[0].mat = mat4.create();
+			for (var k = 0; k < 12; k++) cWhl[0].mat[k] = car[c].mat[k];
+			mat4.rotate(cWhl[0].mat, cWhl[0].mat, ((90 - car[c].wxz) * (Math.PI / 180)), [0, 1, 0]);
+			mat4.rotate(cWhl[0].mat, cWhl[0].mat, (car[c].wzy * (Math.PI / 180)), [0, 0, -1]);
 
-			whl[cn][1].x = (car[c].x + (wlx[cn][0] * car[c].mat[0]) - (wly[cn][0] * car[c].mat[4]) + (wlz[cn][0] * car[c].mat[8]));
-			whl[cn][1].y = (car[c].y + (wlx[cn][0] * car[c].mat[1]) - (wly[cn][0] * car[c].mat[5]) + (wlz[cn][0] * car[c].mat[9]));
-			whl[cn][1].z = (car[c].z + (wlx[cn][0] * car[c].mat[2]) - (wly[cn][0] * car[c].mat[6]) + (wlz[cn][0] * car[c].mat[10]));
-			whl[cn][1].mat = mat4.create();
-			for (var k = 0; k < 12; k++) whl[cn][1].mat[k] = car[c].mat[k];
-			mat4.rotate(whl[cn][1].mat, whl[cn][1].mat, ((-90 - car[c].wxz) * (Math.PI / 180)), [0, 1, 0]);
-			mat4.rotate(whl[cn][1].mat, whl[cn][1].mat, (car[c].wzy * (Math.PI / 180)), [0, 0, 1]);
+			cWhl[1].x = (car[c].x + (wlx[cn][0] * car[c].mat[0]) - (wly[cn][0] * car[c].mat[4]) + (wlz[cn][0] * car[c].mat[8]));
+			cWhl[1].y = (car[c].y + (wlx[cn][0] * car[c].mat[1]) - (wly[cn][0] * car[c].mat[5]) + (wlz[cn][0] * car[c].mat[9]));
+			cWhl[1].z = (car[c].z + (wlx[cn][0] * car[c].mat[2]) - (wly[cn][0] * car[c].mat[6]) + (wlz[cn][0] * car[c].mat[10]));
+			if (!cWhl[1].mat) cWhl[1].mat = mat4.create();
+			for (var k = 0; k < 12; k++) cWhl[1].mat[k] = car[c].mat[k];
+			mat4.rotate(cWhl[1].mat, cWhl[1].mat, ((-90 - car[c].wxz) * (Math.PI / 180)), [0, 1, 0]);
+			mat4.rotate(cWhl[1].mat, cWhl[1].mat, (car[c].wzy * (Math.PI / 180)), [0, 0, 1]);
 
-			whl[cn][2].x = (car[c].x - (wlx[cn][1] * car[c].mat[0]) - (wly[cn][1] * car[c].mat[4]) + (wlz[cn][1] * car[c].mat[8]));
-			whl[cn][2].y = (car[c].y - (wlx[cn][1] * car[c].mat[1]) - (wly[cn][1] * car[c].mat[5]) + (wlz[cn][1] * car[c].mat[9]));
-			whl[cn][2].z = (car[c].z - (wlx[cn][1] * car[c].mat[2]) - (wly[cn][1] * car[c].mat[6]) + (wlz[cn][1] * car[c].mat[10]));
-			whl[cn][2].mat = mat4.create();
-			for (var k = 0; k < 12; k++) whl[cn][2].mat[k] = car[c].mat[k];
-			mat4.rotate(whl[cn][2].mat, whl[cn][2].mat, (90 * (Math.PI / 180)), [0, 1, 0]);
-			mat4.rotate(whl[cn][2].mat, whl[cn][2].mat, (car[c].wzy * (Math.PI / 180)), [0, 0, -1]);
+			cWhl[2].x = (car[c].x - (wlx[cn][1] * car[c].mat[0]) - (wly[cn][1] * car[c].mat[4]) + (wlz[cn][1] * car[c].mat[8]));
+			cWhl[2].y = (car[c].y - (wlx[cn][1] * car[c].mat[1]) - (wly[cn][1] * car[c].mat[5]) + (wlz[cn][1] * car[c].mat[9]));
+			cWhl[2].z = (car[c].z - (wlx[cn][1] * car[c].mat[2]) - (wly[cn][1] * car[c].mat[6]) + (wlz[cn][1] * car[c].mat[10]));
+			if (!cWhl[2].mat) cWhl[2].mat = mat4.create();
+			for (var k = 0; k < 12; k++) cWhl[2].mat[k] = car[c].mat[k];
+			mat4.rotate(cWhl[2].mat, cWhl[2].mat, (90 * (Math.PI / 180)), [0, 1, 0]);
+			mat4.rotate(cWhl[2].mat, cWhl[2].mat, (car[c].wzy * (Math.PI / 180)), [0, 0, -1]);
 
-			whl[cn][3].x = (car[c].x + (wlx[cn][1] * car[c].mat[0]) - (wly[cn][1] * car[c].mat[4]) + (wlz[cn][1] * car[c].mat[8]));
-			whl[cn][3].y = (car[c].y + (wlx[cn][1] * car[c].mat[1]) - (wly[cn][1] * car[c].mat[5]) + (wlz[cn][1] * car[c].mat[9]));
-			whl[cn][3].z = (car[c].z + (wlx[cn][1] * car[c].mat[2]) - (wly[cn][1] * car[c].mat[6]) + (wlz[cn][1] * car[c].mat[10]));
-			whl[cn][3].mat = mat4.create();
-			for (var k = 0; k < 12; k++) whl[cn][3].mat[k] = car[c].mat[k];
-			mat4.rotate(whl[cn][3].mat, whl[cn][3].mat, (-90 * (Math.PI / 180)), [0, 1, 0]);
-			mat4.rotate(whl[cn][3].mat, whl[cn][3].mat, (car[c].wzy * (Math.PI / 180)), [0, 0, 1]);
+			cWhl[3].x = (car[c].x + (wlx[cn][1] * car[c].mat[0]) - (wly[cn][1] * car[c].mat[4]) + (wlz[cn][1] * car[c].mat[8]));
+			cWhl[3].y = (car[c].y + (wlx[cn][1] * car[c].mat[1]) - (wly[cn][1] * car[c].mat[5]) + (wlz[cn][1] * car[c].mat[9]));
+			cWhl[3].z = (car[c].z + (wlx[cn][1] * car[c].mat[2]) - (wly[cn][1] * car[c].mat[6]) + (wlz[cn][1] * car[c].mat[10]));
+			if (!cWhl[3].mat) cWhl[3].mat = mat4.create();
+			for (var k = 0; k < 12; k++) cWhl[3].mat[k] = car[c].mat[k];
+			mat4.rotate(cWhl[3].mat, cWhl[3].mat, (-90 * (Math.PI / 180)), [0, 1, 0]);
+			mat4.rotate(cWhl[3].mat, cWhl[3].mat, (car[c].wzy * (Math.PI / 180)), [0, 0, 1]);
 			
-			for (var j = 0; j < 4; j++) {
-				whl[cn][j].dist = pyd(whl[cn][j].x, camx, whl[cn][j].y, camy, whl[cn][j].z, camz);
+			for (var j = 0; j < cWhl.length; j++) {
+				cWhl[j].dist = pyd(cWhl[j].x, camx, cWhl[j].y, camy, cWhl[j].z, camz);
 			}
 		}
 	}
@@ -2924,7 +2936,10 @@ function drawparticle(rad, ox, oy, oz, omat) {
 	}
 }
 
-
+var _drawMvMat = new Float32Array(16);
+var _drawWorldMat = new Float32Array(16);
+var _drawNormalMat = new Float32Array(16);
+var _identityMat = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
 function drawrad3D(rad, ox, oy, oz, omat, forceUnlit) {
 	if (!rad.loaded) return;
 	lastCPActive = (onlastcheck && rad.isLastCP);
@@ -2950,12 +2965,13 @@ function drawrad3D(rad, ox, oy, oz, omat, forceUnlit) {
 	var ry = oy !== undefined ? oy : rad.y;
 	var rz = oz !== undefined ? oz : rad.z;
 	var rmat = omat !== undefined ? omat : rad.mat;
-	if (rmat == null) rmat = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+	if (rmat == null) rmat = _identityMat;
 
 	// Build the Matrix
-	var mvMat = new Float32Array(16);
+	var mvMat = _drawMvMat;
 	if (window.isShadowPass) {
-		var worldMat = new Float32Array(rmat);
+		var worldMat = _drawWorldMat;
+		for (var i = 0; i < 16; i++) worldMat[i] = rmat[i];
 		worldMat[12] = rx; worldMat[13] = ry; worldMat[14] = rz;
 		mat4.multiply(mvMat, window.activeLightViewMatrix, worldMat);
 	} else {
@@ -3002,7 +3018,7 @@ function drawrad3D(rad, ox, oy, oz, omat, forceUnlit) {
 	// --- RESTORED: NORMAL MATRIX CALCULATION ---
 	var normalMatrix = null;
 	if (pro === 1 || pro === 5 || pro === 0) { 
-		normalMatrix = mat4.create();
+		normalMatrix = _drawNormalMat;
 		mat4.invert(normalMatrix, mvMat);
 		mat4.transpose(normalMatrix, normalMatrix);
 	}
@@ -3040,7 +3056,8 @@ function drawrad3D(rad, ox, oy, oz, omat, forceUnlit) {
 		if (programInfo[5].uniformLocations.uAutoFlip) gl.uniform1f(programInfo[5].uniformLocations.uAutoFlip, rad.isCheckpoint ? 1.0 : 0.0);
 		if (programInfo[5].uniformLocations.uDisableFog !== undefined) gl.uniform1f(programInfo[5].uniformLocations.uDisableFog, rad.disableFog ? 1.0 : 0.0);
 		if (programInfo[5].uniformLocations.uUnlit) {
-			var isUnlit = (rad.ownshade || forceUnlit) ? 1.0 : 0.0;
+			var allowPolyUnlit = forceUnlit && (!rad.isCheckpoint || checkpointPolyGlow);
+			var isUnlit = (rad.ownshade || allowPolyUnlit) ? 1.0 : 0.0;
 			gl.uniform1f(programInfo[5].uniformLocations.uUnlit, isUnlit);
 		}
 		if (programInfo[5].uniformLocations.uForceRedBrakes) {
@@ -3889,7 +3906,6 @@ function setworld(snapArr, fogcArr, ldx, ldy, ldz, fogD) {
 					uLightSpaceMatrixFar: gl.getUniformLocation(shaderProg, 'uLightSpaceMatrixFar'),
 					uShadowMapNear: gl.getUniformLocation(shaderProg, 'uShadowMapNear'),
 					uShadowMapFar: gl.getUniformLocation(shaderProg, 'uShadowMapFar'),
-					uShadowDarkness: gl.getUniformLocation(shaderProg, 'uShadowDarkness'),
 					uShadowTexelNear: gl.getUniformLocation(shaderProg, 'uShadowTexelNear'),
 					uShadowTexelFar: gl.getUniformLocation(shaderProg, 'uShadowTexelFar'),
 					uShadowDarkness: gl.getUniformLocation(shaderProg, 'uShadowDarkness'),
@@ -4340,9 +4356,9 @@ function loaddata() {
 			loadparticle("data/3D/fntext.prt", fntext);
 			loadparticle("data/3D/bg.prt", bgst);
 			for (var i = 0; i < 19; i++) {
-				if ((i == 1) || (i == 2) || (i == 7) || (i == 10) || (i == 11) || (i == 12) || (i == 13)) {
+				if ((i == 1) || (i == 7) || (i == 10) || (i == 11) || (i == 12) || (i == 13)) {
 					loadOldRad("data/3D/car" + i + ".rad", carobj[i], false, false);
-				} else if ((i == 0) ||(i == 6) || (i == 9) || (i == 14) || (i == 15) || (i == 16) || (i == 17) || (i == 18)) {
+				} else if ((i == 0) || (i == 2) || (i == 6) || (i == 9) || (i == 14) || (i == 15) || (i == 16) || (i == 17) || (i == 18)) {
 					loadXRad("data/3D/car" + i + ".xrad", carobj[i], false, false, i);
 				} else {
 					loadrad3D("data/3D/car" + i + ".r3d", carobj[i]);
@@ -4774,7 +4790,11 @@ function loadstage() {
 				window.stageHasPolys = false;
 				window.stageHasClouds = false;
 				window.stageHasMountains = false;
-				window.stagePolysMix = -1; 
+				window.stagePolysMix = -1;
+				
+				window.stageSoundTrackPitch = 1.0;
+				window.stageSoundTrackTempo = 1.0;
+				window.stageSoundTrackVolume = 1.0;
 				
 				var bounds = [0, 0, 0, 0];
 				var bounded = false;
@@ -4805,6 +4825,10 @@ function loadstage() {
 					}
 					if (strtsWith(line, "soundtrack-pitch")) {
 						stageSoundTrackPitch = getFloatValue("soundtrack-pitch", line, 0);
+					}
+					if (strtsWith(line, "soundtrackfreqmul")) {
+						stageSoundTrackPitch = getFloatValue("soundtrackfreqmul", line, 0);
+						stageSoundTrackTempo = getFloatValue("soundtrackfreqmul", line, 0);
 					}
 					if (strtsWith(line, "snap")) {
 						snap[0] = (getIntValue("snap", line, 0) / 100);
@@ -5657,10 +5681,10 @@ function dustfly() {
 	for (var i = 0; i < ndst; i++) {
 		if (dust[i].stg != 0) {
 			if (!onpausefr) {
-				dust[i].x += (dust[i].sx / (dust[i].stg + 1));
-				dust[i].z += (dust[i].sz / (dust[i].stg + 1));
-				dust[i].y = (dust[i].dy + (3 * dust[i].mag));
-			}
+	dust[i].x += (dust[i].sx / (dust[i].stg + 1)) * tpsScale;
+	dust[i].z += (dust[i].sz / (dust[i].stg + 1)) * tpsScale;
+	dust[i].y = (dust[i].dy + (3 * dust[i].mag));
+}
 			var fct = (1 / Math.sqrt((dust[i].sx * dust[i].sx) + (dust[i].sz * dust[i].sz)));
 			var vfx = (dust[i].sx * fct * dust[i].sx * fct);
 			var vfz = (dust[i].sz * fct * dust[i].sz * fct);
@@ -5688,20 +5712,18 @@ function dustfly() {
 				dust[i].mat[((k * 4) + 2)] *= (dust[i].mag * mt);
 			}
 			if (!onpausefr) {
-				dust[i].mag += (0.05 + (Math.random() * 0.05));
-				if (dust[i].stg >= 2) {
-					dust[i].ta += 0.45;
-					if (dust[i].ta > 4) {
-						dust[i].ta = 4;
-					}
-				}
-				if (dust[i].stg == 10) {
-					dust[i].stg = 0;
-				} else {
-					dust[i].stg++;
-					nfly = true;
-				}
-			} else {
+	dust[i].mag += (0.05 + (Math.random() * 0.05)) * tpsScale;
+	if (dust[i].stg >= 2) {
+		dust[i].ta += 0.45 * tpsScale;
+		if (dust[i].ta > 4) dust[i].ta = 4;
+	}
+	if (dust[i].stg >= 10) {
+		dust[i].stg = 0;
+	} else {
+		dust[i].stg += tpsScale;
+		nfly = true;
+	}
+} else {
 				nfly = true;
 			}
 		}
@@ -5943,9 +5965,15 @@ function gameworks() {
 				ronf = 0;
 				camode = 1;
 			}
-			if (raceStartCountdown != 0) {
-				raceStartCountdown--;
-			}
+			countdownTicked = false;
+countdownAccum += tpsScale;
+if (countdownAccum >= 1.0) {
+	countdownAccum -= 1.0;
+	countdownTicked = true;
+	if (raceStartCountdown != 0) {
+		raceStartCountdown--;
+	}
+}
 			setwheelspos();
 			shadoworks();
 			cpanimate();
@@ -6521,10 +6549,9 @@ function carselect() {
 	carobj[sel[0]].y = cg + carmy;
 	carobj[sel[0]].z = -98;
 	carobj[sel[0]].ont = 0;
-	csxz -= 4.5; // car select rotation speed
-	if (csxz > 360) {
-		csxz -= 360;
-	}
+	csxz -= 4.5 * tpsScale; // car select rotation speed
+	if (csxz < 0) csxz += 360;
+	if (csxz > 360) csxz -= 360;
 	var xmt = [1, 0, 0];
 	var ymt = [0, 1, 0];
 	var zmt = [0, 0, 1];
@@ -6621,9 +6648,9 @@ function stageselect() {
 			hit = 500;
 			fallen = 0;
 		}
-		vxz += 3;
+		vxz += 3 * tpsScale;
 	} else {
-		vxz++;
+		vxz += tpsScale;
 		trx -= ((trx - cp.x[ptr]) / 10);
 		trz -= ((trz - cp.z[ptr]) / 10);
 		if (ptcnt == 10) {
@@ -6809,17 +6836,21 @@ function render() {
 			// Disable culling because NFM models use double-sided/single-plane geometry
 			gl.disable(gl.CULL_FACE);
 
-			function drawShadowCasters(alphaPass) {
-				for (var i = 0; i < nb; i++) {
-					var obj = build[obo[i].typ];
-					var ix = lerp(obo[i].px !== undefined ? obo[i].px : obo[i].x, obo[i].x, alphaPass);
-					var iy = lerp(obo[i].py !== undefined ? obo[i].py : obo[i].y, obo[i].y, alphaPass);
-					var iz = lerp(obo[i].pz !== undefined ? obo[i].pz : obo[i].z, obo[i].z, alphaPass);
-					var imat = lerpMat(obo[i].pmat, obo[i].mat, alphaPass);
-					drawrad3D(obj, ix, iy, iz, imat);
-				}
-				for (var c = 0; c < ncars; c++) {
-					var cObj = carobj[car[c].typ];
+			function drawShadowCasters(alphaPass, area, tX, tZ) {
+ 			for (var i = 0; i < nb; i++) {
+ 				var obj = build[obo[i].typ];
+ 				var reach = area + (obj.colrad || 100);
+ 				if (Math.abs(obo[i].x - tX) > reach || Math.abs(obo[i].z - tZ) > reach) continue;
+ 				var ix = lerp(obo[i].px !== undefined ? obo[i].px : obo[i].x, obo[i].x, alphaPass);
+ 				var iy = lerp(obo[i].py !== undefined ? obo[i].py : obo[i].y, obo[i].y, alphaPass);
+ 				var iz = lerp(obo[i].pz !== undefined ? obo[i].pz : obo[i].z, obo[i].z, alphaPass);
+ 				var imat = lerpMat(obo[i].pmat, obo[i].mat, alphaPass);
+ 				drawrad3D(obj, ix, iy, iz, imat);
+ 			}
+ 			for (var c = 0; c < ncars; c++) {
+ 				var cObj = carobj[car[c].typ];
+ 				var cReach = area + (cObj.colrad || 30);
+ 				if (Math.abs(car[c].x - tX) > cReach || Math.abs(car[c].z - tZ) > cReach) continue;
 					var ix = lerp(car[c].px !== undefined ? car[c].px : car[c].x, car[c].x, alphaPass);
 					var iy = lerp(car[c].py !== undefined ? car[c].py : car[c].y, car[c].y, alphaPass);
 					var iz = lerp(car[c].pz !== undefined ? car[c].pz : car[c].z, car[c].z, alphaPass);
@@ -6829,18 +6860,18 @@ function render() {
 					if (cObj.visualWheels) {
 						for (var w = 0; w < cObj.visualWheels.length; w++) {
 							var vw = cObj.visualWheels[w];
-							if (!whl[car[c].typ].legacyWheels || !whl[car[c].typ].legacyWheels[w]) continue; 
-							var lW = whl[car[c].typ].legacyWheels[w];
+							if (!car[c].whl || !car[c].whl.legacyWheels || !car[c].whl.legacyWheels[w]) continue; 
+							var lW = car[c].whl.legacyWheels[w];
 							var wix = lerp(lW.px !== undefined ? lW.px : lW.x, lW.x, alphaPass);
 							var wiy = lerp(lW.py !== undefined ? lW.py : lW.y, lW.y, alphaPass);
 							var wiz = lerp(lW.pz !== undefined ? lW.pz : lW.z, lW.z, alphaPass);
 							var wimat = lerpMat(lW.pmat, lW.mat, alphaPass);
 							drawrad3D(vw.mesh, wix, wiy, wiz, wimat);
 						}
-					} else {
-						for (var w = 0; w < 4; w++) {
+					} else if (car[c].whl) {
+						for (var w = 0; w < car[c].whl.length; w++) {
 							var k = (w >= 2) ? 1 : 0;
-							var wh = whl[car[c].typ][w];
+							var wh = car[c].whl[w];
 							var wix = lerp(wh.px !== undefined ? wh.px : wh.x, wh.x, alphaPass);
 							var wiy = lerp(wh.py !== undefined ? wh.py : wh.y, wh.y, alphaPass);
 							var wiz = lerp(wh.pz !== undefined ? wh.pz : wh.z, wh.z, alphaPass);
@@ -6876,7 +6907,7 @@ function render() {
 				gl.viewport(0, 0, window.shadowResolution, window.shadowResolution);
 				gl.clearColor(1.0, 1.0, 1.0, 1.0);
 				gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-				drawShadowCasters(alpha);
+				drawShadowCasters(alpha, area, tX, tZ);
 			}
 
 			window.uLightSpaceMatrixNear = mat4.create();
@@ -6955,12 +6986,13 @@ function render() {
 		
 		for (var c = 0; c < ncars; c++) {
 			var cObj = carobj[car[c].typ];
+			var cWhl = car[c].whl;
 			
 			// --- RENDER PARTICLES (Before Car) ---
-			if (!cObj.visualWheels) {
-				for (var w = 0; w < 4; w++) {
+			if (!cObj.visualWheels && cWhl) {
+				for (var w = 0; w < cWhl.length; w++) {
 					var k = (w >= 2) ? 1 : 0;
-					var wh = whl[car[c].typ][w];
+					var wh = cWhl[w];
 					var ix = lerp(wh.px !== undefined ? wh.px : wh.x, wh.x, alpha);
 					var iy = lerp(wh.py !== undefined ? wh.py : wh.y, wh.y, alpha);
 					var iz = lerp(wh.pz !== undefined ? wh.pz : wh.z, wh.z, alpha);
@@ -6977,15 +7009,18 @@ function render() {
 			var iz = lerp(car[c].pz !== undefined ? car[c].pz : car[c].z, car[c].z, alpha);
 			var imat = lerpMat(car[c].pmat, car[c].mat, alpha);
 			cObj.isBraking = (u[c].down || u[c].handb);
-			drawrad3D(cObj, ix, iy, iz, imat);
+			var savedCarAlpha = cObj.alpha;
+if (car[c].fxAlpha) cObj.alpha = car[c].fxAlpha;
+drawrad3D(cObj, ix, iy, iz, imat);
+cObj.alpha = savedCarAlpha;
 			drawDebugCollisions(cObj);
 			
 			// --- RENDER 3D WHEELS (After Car) ---
-			if (cObj.visualWheels) {
+			if (cObj.visualWheels && cWhl && cWhl.legacyWheels) {
 				for (var w = 0; w < cObj.visualWheels.length; w++) {
 					var vw = cObj.visualWheels[w];
-					if (!whl[car[c].typ].legacyWheels || !whl[car[c].typ].legacyWheels[w]) continue; 
-					var lW = whl[car[c].typ].legacyWheels[w];
+					if (!cWhl.legacyWheels[w]) continue; 
+					var lW = cWhl.legacyWheels[w];
 					
 					var wix = lerp(lW.px !== undefined ? lW.px : lW.x, lW.x, alpha);
 					var wiy = lerp(lW.py !== undefined ? lW.py : lW.y, lW.y, alpha);
@@ -6993,10 +7028,10 @@ function render() {
 					var wimat = lerpMat(lW.pmat, lW.mat, alpha);
 					drawrad3D(vw.mesh, wix, wiy, wiz, wimat);
 				}
-			} else {
-				for (var w = 0; w < 4; w++) {
+			} else if (cWhl) {
+				for (var w = 0; w < cWhl.length; w++) {
 					var k = (w >= 2) ? 1 : 0;
-					var wh = whl[car[c].typ][w];
+					var wh = cWhl[w];
 					var wix = lerp(wh.px !== undefined ? wh.px : wh.x, wh.x, alpha);
 					var wiy = lerp(wh.py !== undefined ? wh.py : wh.y, wh.y, alpha);
 					var wiz = lerp(wh.pz !== undefined ? wh.pz : wh.z, wh.z, alpha);
@@ -7041,9 +7076,7 @@ function render() {
 				drawrad3D(pDust, dust[i].x, dust[i].y, dust[i].z, dust[i].mat);
 			}
 		}
-	}
-	
-	if (window.shadowsDirty) {
+	} else if (window.shadowsDirty) {
 		if (window.shadowFBONear && window.shadowFBOFar) {
 			gl.bindFramebuffer(gl.FRAMEBUFFER, window.shadowFBONear);
 			gl.clearDepth(1.0);
@@ -7175,7 +7208,7 @@ function render() {
 				// stays mathematically identical whether you run at 30, 60, or 240 FPS!
 				var timeScale = dt / 33.333;
 				
-				classicBgScroll += classicBgScrollSpeed * physicsMultiplier * timeScale; 
+				classicBgScroll += classicBgScrollSpeed * timeScale; 
 				
 				// Wrap safely in both directions
 				if (classicBgScroll > 1.0) classicBgScroll -= 1.0;
@@ -7527,8 +7560,19 @@ for (var i = 0; i < ncars; i++) {
 }
 function inishcars() {
 	for (var i = 0; i < ncars; i++) {
+		car[i].fxAlpha = 0;
 		car[i].typ = sel[i];
 		var cRad = carobj[car[i].typ];
+		car[i].whl = cRad.visualWheels ? [] : [wheel(), wheel(), wheel(), wheel()];
+		car[i].whl.legacyWheels = [];
+		car[i].shad = {
+			x: car[i].x,
+			y: 0.4,
+			z: car[i].z,
+			mat: mat4.create(),
+			ont: 0,
+			intershad: false
+		};
 car[i].grat = cRad.customGrat !== undefined ? cRad.customGrat : (wly[car[i].typ][1] + (1.5 * wlh[car[i].typ][1]));
 		if (!hotStart) {
 			car[i].x = (xstart[i] + (4 * Math.random()) - 2);
@@ -7569,6 +7613,12 @@ function sortcars(stage) {
 	}
 	for (var i = 1; i < ti; i++) {
 		oks[i] = false;
+		
+		// make all cars el-king:
+		//sel[i] = 14;
+		//oks[i] = true;
+		//okcar = true;
+		
 		while (!oks[i]) {
 			sel[i] = Math.floor(Math.random() * (28 + (10 * (stage / 17))));
 			if (sel[i] >= 19) {
@@ -9947,6 +9997,7 @@ function drive() {
 		}
 	}
 	for (var c = 0; c < ncars; c++) {//arewecapsized
+		car[c].fxAlpha = 0;
 		var cn = car[c].typ;
 		var mlt = 1;
 		var cov = 1;
@@ -10107,14 +10158,14 @@ function drive() {
 									ucomp[c] *= carDefinition.airs[cn];
 								}
 								if (ucomp[c] < 20) {
-									ucomp[c] += (0.5 * carDefinition.airs[cn]);
+									ucomp[c] += (0.5 * carDefinition.airs[cn] * tpsScale);
 								}
 								xtrim = (-carDefinition.airc[cn] * msin(car[c].xz) * cov);
 								ztrim = (carDefinition.airc[cn] * mcos(car[c].xz) * cov);
 							} else {
 								if (ucomp[c] != 0) {
 									if (ucomp[c] > -2) {
-										ucomp[c] -= (0.5 * carDefinition.airs[cn]);
+										ucomp[c] -= (0.5 * carDefinition.airs[cn] * tpsScale);
 									}
 								}
 							}
@@ -10132,13 +10183,13 @@ function drive() {
 									dcomp[c] *= carDefinition.airs[cn];
 								}
 								if (dcomp[c] < 20) {
-									dcomp[c] += (0.5 * carDefinition.airs[cn]);
+									dcomp[c] += (0.5 * carDefinition.airs[cn] * tpsScale);
 								}
-								ytrim = carDefinition.airc[cn];
+								ytrim = (carDefinition.airc[cn]);
 							} else {
 								if (dcomp[c] != 0) {
 									if (ucomp[c] > -2) {
-										dcomp[c] -= (0.5 * carDefinition.airs[cn]);
+										dcomp[c] -= (0.5 * carDefinition.airs[cn] * tpsScale);
 									}
 								}
 							}
@@ -10149,13 +10200,13 @@ function drive() {
 									lcomp[c] = 5;
 								}
 								if (lcomp[c] < 20) {
-									lcomp[c] += (2 * carDefinition.airs[cn]);
+									lcomp[c] += (2 * carDefinition.airs[cn] * tpsScale);
 								}
 								xtrim = (carDefinition.airc[cn] * mcos(car[c].xz) * mlt);
 								ztrim = (carDefinition.airc[cn] * msin(car[c].xz) * mlt);
 							} else {
 								if (lcomp[c] > 0) {
-									lcomp[c] -= (2 * carDefinition.airs[cn]);
+									lcomp[c] -= (2 * carDefinition.airs[cn] * tpsScale);
 								}
 							}
 						}
@@ -10165,13 +10216,13 @@ function drive() {
 									rcomp[c] = 5;
 								}
 								if (rcomp[c] < 20) {
-									rcomp[c] += (2 * carDefinition.airs[cn]);
+									rcomp[c] += (2 * carDefinition.airs[cn] * tpsScale);
 								}
 								xtrim = (-carDefinition.airc[cn] * mcos(car[c].xz) * mlt);
 								ztrim = (-carDefinition.airc[cn] * msin(car[c].xz) * mlt);
 							} else {
 								if (rcomp[c] > 0) {
-									rcomp[c] -= (2 * carDefinition.airs[cn]);
+									rcomp[c] -= (2 * carDefinition.airs[cn] * tpsScale);
 								}
 							}
 							pzy[c] -= ((dcomp[c] - ucomp[c]) * mcos(pxy[c]) * physicsMultiplier);
@@ -10305,7 +10356,7 @@ function drive() {
 						if (sw != 2) {
 							speed[c] -= (((carDefinition.acelf[cn][sw] / 2) + (upower * carDefinition.acelf[cn][sw] / 196)) * physicsMultiplier);
 						} else {
-							speed[c] =  - (((carDefinition.swits[cn][1] / 2) + (upower * carDefinition.swits[cn][1] / 196)) * physicsMultiplier);
+							speed[c] =  - (((carDefinition.swits[cn][1] / 2) + (upower * carDefinition.swits[cn][1] / 196)));
 						}
 					}
 				}
@@ -10487,7 +10538,7 @@ function drive() {
 				}
 			}
 			if (Math.abs(mxz[c] - cxz[c]) < 30) {
-				cxz[c] += ((mxz[c] - cxz[c]) / 4);
+				cxz[c] += ((mxz[c] - cxz[c]) / 4) * tpsScale;
 			} else {
 				if (cxz[c] > mxz[c]) {
 					cxz[c] -= (10 * physicsMultiplier);
@@ -10509,6 +10560,11 @@ function drive() {
 		rotate(kx, ky, car[c].x, car[c].y, pxy[c], 4);
 		rotate(ky, kz, car[c].y, car[c].z, pzy[c], 4);
 		rotate(kx, kz, car[c].x, car[c].z, car[c].xz, 4);
+		
+		var rkxAvg = (kx[0] + kx[1] + kx[2] + kx[3]) * 0.25;
+		var rkyAvg = (ky[0] + ky[1] + ky[2] + ky[3]) * 0.25;
+		var rkzAvg = (kz[0] + kz[1] + kz[2] + kz[3]) * 0.25;
+		
 		var wastouch = false;
 		var arch = 0;
 		var avnx = ((scx[c][0] + scx[c][1] + scx[c][2] + scx[c][3]) / 4);
@@ -10566,10 +10622,11 @@ function drive() {
 			}
 		}
 		if (carIsGrounded[c]) {
+			var turnDelta = Math.abs(txz[c] - car[c].xz) / tpsScale;
 			var ugrip = carDefinition.grip[cn];
-			ugrip -= (((Math.abs(txz[c] - car[c].xz) * speed[c]) / 250));
+			ugrip -= ((turnDelta * speed[c]) / 250);
 			if (u[c].handb) {
-				ugrip -= (Math.abs(txz[c] - car[c].xz) * 4);
+				ugrip -= (turnDelta * 4);
 			}
 			if (ugrip < carDefinition.grip[cn]) {
 				if (skid[c] != 2) {
@@ -10731,9 +10788,10 @@ function drive() {
 		var ntr = 0;
 		var sprkon = [];
 		var onorm = [0, 0];
+		var gndEps = 0.05 * tpsScale * tpsScale;
 		for (var i = 0; i < 4; i++) {
 			sprkon[i] = 0;
-			if (ky[i] < -0.05) { //touching ground level!
+			if (ky[i] < -gndEps) { //touching ground level!
 				ntr++;
 				wtouch[c] = true;
 				gtouch[c] = true;
@@ -10763,7 +10821,11 @@ function drive() {
 				}
 				regn(2, i, Math.abs((scy[c][i] * bmac)), c);
 				if (scy[c][i] < 0) {
-					scy[c][i] += Math.abs((scy[c][i] * bmac));
+					if (Math.abs(scy[c][i]) <= (gravity * physicsMultiplier * 1.5)) {
+						scy[c][i] = 0;
+					} else {
+						scy[c][i] += Math.abs((scy[c][i] * bmac));
+					}
 				}
 				if (capsized[c]) {
 					if ((ontsprk) && (tskd == 0 || tskd == 1)) {
@@ -11157,7 +11219,7 @@ function drive() {
 										}
 										var coly = ((ly + rad.y) + ((ty - ly) * fct));
 										if (Math.abs(normy) == 1) {
-											if ((ky[k] < (coly - 0.05)) && (ky[k] > (coly - 20))) {
+											if ((ky[k] < (coly - gndEps)) && (ky[k] > (coly - 20))) {
 												ntrt++;
 												wtouch[c] = true;
 												gtouch[c] = true;
@@ -11194,9 +11256,13 @@ function drive() {
 												}
 												regn(2, k, Math.abs((scy[c][k] * bmac)), c);
 												if (scy[c][k] < 0) {
+													if (Math.abs(scy[c][k]) <= (gravity * physicsMultiplier * 1.5)) {
+													scy[c][k] = 0;
+												} else {
 													scy[c][k] += Math.abs((scy[c][k] * bmac));
 												}
 												onorm[Math.floor(k * 0.5)] = 1;
+												}
 											}
 										} else {
 											if ((ty - ly) != 0) {
@@ -11273,7 +11339,7 @@ function drive() {
 												if (arct < 1) {
 													arct = 1;
 												}
-												var difco = ((coly - ky[k]) / (arct * physicsMultiplier));
+												var difco = ((coly - ky[k]) / (arct * 0.75)) * Math.pow(tpsScale, 0.3);
 												scy[c][k] += difco;
 												ky[k] = coly;
 												if (difco > 0) {
@@ -11284,11 +11350,11 @@ function drive() {
 													}
 													if (Math.abs(normz) > Math.abs(normx)) {
 														if (Math.abs((colz - kz[k])) < 100) {
-															kz[k] += ((colz - kz[k]) / difco);
+															kz[k] += ((colz - kz[k]) / difco) * tpsScale;
 														}
 													} else {
 														if (Math.abs((colx - kx[k])) < 100) {
-															kx[k] += ((colx - kx[k]) / difco);
+															kx[k] += ((colx - kx[k]) / difco) * tpsScale;
 														}
 													}
 												}
@@ -11553,7 +11619,7 @@ function drive() {
 			}
 
 			// --- 2. DYNAMIC PHYSICS SWAP ---
-			var NFMWheels = (Math.abs(tny) > 0.97);
+			var NFMWheels = (Math.abs(tny) > 0.99);
 
 			if (NFMWheels) {
 				// [NEW] C# Twin-Angle (Gimbal Lock) Resolution
@@ -11611,6 +11677,7 @@ function drive() {
 
 				// Interpolate smoothly (Fixes the 30Hz suspension oscillation!)
 				var smoothRate = 0.65 * physicsMultiplier; 
+				var smoothRate = 1.0;
 				if (smoothRate > 1.0) smoothRate = 1.0;
 
 				pzy[c] += diffPzy * smoothRate;
@@ -11733,14 +11800,32 @@ function drive() {
 				cntouch[c] = 0;
 			}
 		}
+		var oldCarX = car[c].x;
+		var oldCarY = car[c].y;
+		var oldCarZ = car[c].z;
+
 		car[c].y = (((ky[0] + ky[1] + ky[2] + ky[3]) / 4) - (keyy * mcos(pzy[c]) * mcos(pxy[c])) + (ytrim * physicsMultiplier));
 		if (zyinv) {
 			mlt = -1;
 		} else {
 			mlt = 1;
 		}
-		car[c].x = (((kx[0] - (car[c].keyx[0] * mcos(car[c].xz)) + (mlt * car[c].keyz[0] * msin(car[c].xz)) + kx[1] - (car[c].keyx[1] * mcos(car[c].xz)) + (mlt * car[c].keyz[1] * msin(car[c].xz)) + kx[2] - (car[c].keyx[2] * mcos(car[c].xz)) + (mlt * car[c].keyz[2] * msin(car[c].xz)) + kx[3] - (car[c].keyx[3] * mcos(car[c].xz)) + (mlt * car[c].keyz[3] * msin(car[c].xz))) / 4) + (keyy * msin(pxy[c]) * mcos(car[c].xz)) - (keyy * msin(pzy[c]) * msin(car[c].xz)) + (xtrim * physicsMultiplier));
-		car[c].z = (((kz[0] - (mlt * car[c].keyz[0] * mcos(car[c].xz)) - (car[c].keyx[0] * msin(car[c].xz)) + kz[1] - (mlt * car[c].keyz[1] * mcos(car[c].xz)) - (car[c].keyx[1] * msin(car[c].xz)) + kz[2] - (mlt * car[c].keyz[2] * mcos(car[c].xz)) - (car[c].keyx[2] * msin(car[c].xz)) + kz[3] - (mlt * car[c].keyz[3] * mcos(car[c].xz)) - (car[c].keyx[3] * msin(car[c].xz))) / 4) + (keyy * msin(pxy[c]) * msin(car[c].xz)) - (keyy * msin(pzy[c]) * mcos(car[c].xz)) + (ztrim * physicsMultiplier));
+		var kxOff = ((-(car[c].keyx[0] * mcos(car[c].xz)) + (mlt * car[c].keyz[0] * msin(car[c].xz)) - (car[c].keyx[1] * mcos(car[c].xz)) + (mlt * car[c].keyz[1] * msin(car[c].xz)) - (car[c].keyx[2] * mcos(car[c].xz)) + (mlt * car[c].keyz[2] * msin(car[c].xz)) - (car[c].keyx[3] * mcos(car[c].xz)) + (mlt * car[c].keyz[3] * msin(car[c].xz))) / 4);
+		var kzOff = ((-(mlt * car[c].keyz[0] * mcos(car[c].xz)) - (car[c].keyx[0] * msin(car[c].xz)) - (mlt * car[c].keyz[1] * mcos(car[c].xz)) - (car[c].keyx[1] * msin(car[c].xz)) - (mlt * car[c].keyz[2] * mcos(car[c].xz)) - (car[c].keyx[2] * msin(car[c].xz)) - (mlt * car[c].keyz[3] * mcos(car[c].xz)) - (car[c].keyx[3] * msin(car[c].xz))) / 4);
+
+		var quirkY = (rkyAvg - (keyy * mcos(pzy[c]) * mcos(pxy[c]))) - oldCarY;
+		var quirkX = (rkxAvg + kxOff + (keyy * msin(pxy[c]) * mcos(car[c].xz)) - (keyy * msin(pzy[c]) * msin(car[c].xz))) - oldCarX;
+		var quirkZ = (rkzAvg + kzOff + (keyy * msin(pxy[c]) * msin(car[c].xz)) - (keyy * msin(pzy[c]) * mcos(car[c].xz))) - oldCarZ;
+
+		car[c].x = (((kx[0] + kx[1] + kx[2] + kx[3]) / 4) + kxOff + (keyy * msin(pxy[c]) * mcos(car[c].xz)) - (keyy * msin(pzy[c]) * msin(car[c].xz)) + (xtrim * physicsMultiplier));
+		car[c].z = (((kz[0] + kz[1] + kz[2] + kz[3]) / 4) + kzOff + (keyy * msin(pxy[c]) * msin(car[c].xz)) - (keyy * msin(pzy[c]) * mcos(car[c].xz)) + (ztrim * physicsMultiplier));
+
+		// Matches Java NFM (20 TPS) hyperglide strength at any TPS, including the zyinv North/South swap.
+		// Set window.enableHypergliding = false to disable hypergliding completely.
+		var hgScale = (window.enableHypergliding === false) ? 0.0 : physicsMultiplier;
+		car[c].x -= (1.0 - hgScale) * quirkX;
+		car[c].y -= (1.0 - hgScale) * quirkY;
+		car[c].z -= (1.0 - hgScale) * quirkZ;
 		if ((Math.abs(speed[c]) > 10) || (!carIsGrounded[c])) {
 			if (Math.abs(pxy[c] - car[c].xy) >= (4 * physicsMultiplier)) {
 				if (pxy[c] > car[c].xy) {
@@ -11769,15 +11854,15 @@ function drive() {
 				if ((u[c].right) && (tilt[c] > -mtilt) && (tilt[c] <= 0)) {
 					tilt[c] -= (0.4 * physicsMultiplier);
 				} else {
-					if (Math.abs(tilt[c]) > (3 * (carDefinition.bounce[cn] - 0.4))) {
-						if (tilt[c] > 0) {
-							tilt[c] -= (3 * (carDefinition.bounce[cn] - 0.3));
-						} else {
-							tilt[c] += (3 * (carDefinition.bounce[cn] - 0.3));
-						}
-					} else {
-						tilt[c] = 0;
-					}
+					if (Math.abs(tilt[c]) > (3 * (carDefinition.bounce[cn] - 0.4) * tpsScale)) {
+	if (tilt[c] > 0) {
+		tilt[c] -= (3 * (carDefinition.bounce[cn] - 0.3) * tpsScale);
+	} else {
+		tilt[c] += (3 * (carDefinition.bounce[cn] - 0.3) * tpsScale);
+	}
+} else {
+	tilt[c] = 0;
+}
 				}
 			}
 			car[c].xy += tilt[c];
@@ -11809,7 +11894,7 @@ function drive() {
 				}
 				if (cntdest[c] < 6) {
 					if (embos[c] == 0) {
-						carobj[car[c].typ].alpha = 1;
+						car[c].fxAlpha = 0;
 						embodir[c] = Math.floor(Math.random() * 3);
 						if (embodir[c] == 3) {
 							embodir[c] = 0;
@@ -11817,7 +11902,7 @@ function drive() {
 						embomag[c] = (1.2 + (Math.random() * 0.2));
 					}
 					if (embos[c] == 1) {
-						carobj[car[c].typ].alpha = 2;
+						car[c].fxAlpha = 2;
 					}
 					embos[c]++;
 					if (embos[c] == 2) {
@@ -11826,7 +11911,7 @@ function drive() {
 					}
 				} else {
 					if (cntdest[c] == 6) {
-						carobj[car[c].typ].alpha = 1;
+						car[c].fxAlpha = 0;
 						embodir[c] = 0;
 						chipburn(c);
 						embos[c] = 0;
@@ -11978,8 +12063,12 @@ function drive() {
 				if (Math.abs(obo[fi[i]].mat[10]) > Math.abs(obo[fi[i]].mat[8])) {
 					if ((Math.abs(car[c].z - obo[fi[i]].z) < 20) && (py(car[c].x, obo[fi[i]].x, car[c].y, obo[fi[i]].y) < 55)) {
 						car[c].fcnt = 20;
-						repcar[c].fixat[repcar[c].nfix] = 430;
-						repcar[c].nfix++;
+						var fui = -1;
+ 	for (var fxi = 0; fxi < repcar[c].nfix; fxi++) {
+ 		if (repcar[c].fixat[fxi] < 0) { fui = fxi; break; }
+ 	}
+ 	if (fui == -1) { fui = repcar[c].nfix; repcar[c].nfix++; }
+ 	repcar[c].fixat[fui] = 430;
 						if (c == 0) {
 							playsnd("carfixed", 1);
 						}
@@ -11987,8 +12076,12 @@ function drive() {
 				} else {
 					if ((Math.abs(car[c].x - obo[fi[i]].x) < 20) && (py(car[c].z, obo[fi[i]].z, car[c].y, obo[fi[i]].y) < 55)) {
 						car[c].fcnt = 20;
-						repcar[c].fixat[repcar[c].nfix] = 430;
-						repcar[c].nfix++;
+						var fui = -1;
+ 	for (var fxi = 0; fxi < repcar[c].nfix; fxi++) {
+ 		if (repcar[c].fixat[fxi] < 0) { fui = fxi; break; }
+ 	}
+ 	if (fui == -1) { fui = repcar[c].nfix; repcar[c].nfix++; }
+ 	repcar[c].fixat[fui] = 430;
 						if (c == 0) {
 							playsnd("carfixed", 1);
 						}
@@ -11997,13 +12090,13 @@ function drive() {
 			}
 		} else {
 			onelec = true;
-			carobj[car[c].typ].alpha = 1;
+			car[c].fxAlpha = 0;
 			if (car[c].fcnt % 2 == 0) {
 				if (Math.random() > 0.333) {
 					if (Math.random() > Math.random()) {
-						carobj[car[c].typ].alpha = 3;
+						car[c].fxAlpha = 3;
 					} else {
-						carobj[car[c].typ].alpha = 2;
+						car[c].fxAlpha = 2;
 					}
 				}
 			}
@@ -12022,6 +12115,7 @@ function drive() {
 					fixcar(c);
 				}
 				car[c].fcnt--;
+				if (car[c].fcnt == 0) car[c].fxAlpha = 0;
 			}
 		}
 		if (!carIsGrounded[c]) {
@@ -12185,29 +12279,35 @@ function drive() {
 					}
 				}
 				if ((trcnt[c] == 0) && (speed[c] != 0)) {
-					var pfact = 1;
-					if (c == 0) {
-						if ((cp.stage == 1) && (unlocked == 1)) {
-							pfact = 0.6;
+					if (reLitPowerLoss) {
+						var powerLossMultiplier = 1;
+						if (c == 0) {
+							if ((cp.stage == 1) && (unlocked == 1)) {
+								powerLossMultiplier = 0.6;
+							}
+							if ((cp.stage == 2) && (unlocked == 2)) {
+								powerLossMultiplier = 0.7;
+							}
+							if ((cp.stage == 3) && (unlocked == 3)) {
+								powerLossMultiplier = 0.8;
+							}
+							if ((cp.stage == 4) && (unlocked == 4)) {
+								powerLossMultiplier = 0.9;
+							}
 						}
-						if ((cp.stage == 2) && (unlocked == 2)) {
-							pfact = 0.7;
-						}
-						if ((cp.stage == 3) && (unlocked == 3)) {
-							pfact = 0.8;
-						}
-						if ((cp.stage == 4) && (unlocked == 4)) {
-							pfact = 0.9;
-						}
+					} else {
+						powerLossMultiplier = 0.6; //disables the leaky tank (nfm1/2 behaviour, fixed by hand!)
 					}
-					if (xtpower[c] == 0) {
+					if (xtpower[c] <= 0) {
+						xtpower[c] = 0;
 						if (power[c] > 0) {
-							power[c] -= (power[c] * power[c] * power[c] * pfact / carDefinition.powerloss[cn]);
+							power[c] -= ((power[c] * power[c] * power[c] / carDefinition.powerloss[cn]) * powerLossMultiplier * tpsScale);
 						} else {
 							power[c] = 0;
 						}
 					} else {
-						xtpower[c]--;
+						xtpower[c] -= tpsScale;
+						if (xtpower[c] < 0) xtpower[c] = 0;
 					}
 				}
 			}
@@ -12841,11 +12941,11 @@ function fixcar(c) {
 	var rad = carobj[car[c].typ];
 	// --- BYPASS RESET FOR LEGACY .RAD MODELS ---
 	if (rad.isLegacyRad) {
-		rad.alpha = 1;
+		//rad.alpha = 1;
 		rad.loaded = 2; // Keeps the rendering flag active
 		return;
 	}
-	rad.alpha = 1;
+	//rad.alpha = 1;
 	rad.dvert = [];
 	for (var i = 0; i < rad.ni; i++) {
 		rad.dvert[(i * 3)] = -rad.vrt[(rad.tri[(i * 3)] * 3)];
@@ -12938,8 +13038,12 @@ var fase = 0;
 // --- MASTER LOOP & LERP UTILITIES ---
 var physicsAccumulator = 0;
 var lastFrameTime = performance.now();
-var physicsMultiplier = 0.75; // physics speed!
-var PHYSICS_TICK_MS = 50 * physicsMultiplier; // Automatically perfectly synced!
+//var physicsMultiplier = 0.75; // physics speed!
+window.targetTPS = 60; // 26.67 = classic default, 53.33 = exact 2x, 56 = 56 TPS
+window.targetTPS = 60; // 26.67 = classic default, 53.33 = exact 2x, 56 = 56 TPS
+var PHYSICS_TICK_MS = 1000.0 / window.targetTPS;
+var physicsMultiplier = PHYSICS_TICK_MS / 50.0; // Keeps 1.0x real-time physics speed at any TPS!
+var tpsScale = physicsMultiplier / 0.7;		// 1.0 at 26.67 TPS, ~0.476 at 56 TPS
 var engineStarted = false;
 
 var pcamx = 0, pcamy = 0, pcamz = 0;
@@ -13018,7 +13122,7 @@ function savePreviousStates() {
 	// 2. Skip caching heavy 3D game objects during Loading (0) or Main Menu (1)
 	if (typeof fase === 'undefined' || fase < 2) return;
 
-	// 3. Safely cache Racing Cars
+	// 3. Safely cache Racing Cars, their Shadows, and their Wheels
 	if (typeof ncars !== 'undefined' && typeof car !== 'undefined') {
 		for (var c = 0; c < ncars; c++) {
 			if (!car[c]) continue;
@@ -13026,24 +13130,57 @@ function savePreviousStates() {
 			car[c].px = car[c].x; car[c].py = car[c].y; car[c].pz = car[c].z;
 			if (!car[c].pmat) car[c].pmat = new Float32Array(16);
 			if (car[c].mat) for (var i=0; i<16; i++) car[c].pmat[i] = car[c].mat[i];
+
+			if (car[c].shad) {
+				var cs = car[c].shad;
+				cs.px = cs.x; cs.py = cs.y; cs.pz = cs.z;
+				if (!cs.pmat) cs.pmat = new Float32Array(16);
+				if (cs.mat) for (var j=0; j<16; j++) cs.pmat[j] = cs.mat[j];
+			}
+			if (car[c].whl) {
+				for (var w = 0; w < car[c].whl.length; w++) {
+					var wh = car[c].whl[w];
+					if (!wh) continue;
+					wh.px = wh.x; wh.py = wh.y; wh.pz = wh.z;
+					if (!wh.pmat) wh.pmat = new Float32Array(16);
+					if (wh.mat) for (var j=0; j<16; j++) wh.pmat[j] = wh.mat[j];
+				}
+				if (car[c].whl.legacyWheels) {
+					for (var v = 0; v < car[c].whl.legacyWheels.length; v++) {
+						var lW = car[c].whl.legacyWheels[v];
+						if (!lW) continue;
+						lW.px = lW.x; lW.py = lW.y; lW.pz = lW.z;
+						if (!lW.pmat) lW.pmat = new Float32Array(16);
+						if (lW.mat) for (var j=0; j<16; j++) lW.pmat[j] = lW.mat[j];
+					}
+				}
+			}
+			var inRace = (fase >= 7 && fase <= 10);
+ if (inRace) {
+ 	if (typeof obo !== 'undefined') {
+ 		for (var i = 0; i < nb; i++) {
+ 			if (!obo[i]) continue;
+ 			obo[i].px = obo[i].x; obo[i].py = obo[i].y; obo[i].pz = obo[i].z;
+ 			if (!obo[i].pmat) obo[i].pmat = new Float32Array(16);
+ 			if (obo[i].mat) for (var j=0; j<16; j++) obo[i].pmat[j] = obo[i].mat[j];
+ 		}
+ 	}
+ 	return;
+ }
 		}
 	}
 	
-	// 4. Cache ALL 19 Sets of Wheels (Crucial for Car Select & Interpolation!)
+	// 4. Cache ALL 19 Sets of Menu Wheels (Crucial for Car Select!)
 	if (typeof whl !== 'undefined') {
 		for (var i = 0; i < 19; i++) {
 			if (!whl[i]) continue;
-			
-			// Cache standard 4 wheels
-			for (var w = 0; w < 4; w++) {
+			for (var w = 0; w < whl[i].length; w++) {
 				var wh = whl[i][w];
 				if (!wh) continue;
 				wh.px = wh.x; wh.py = wh.y; wh.pz = wh.z;
 				if (!wh.pmat) wh.pmat = new Float32Array(16);
 				if (wh.mat) for (var j=0; j<16; j++) wh.pmat[j] = wh.mat[j];
 			}
-			
-			// Cache dynamic legacy wheels if they exist
 			if (whl[i].legacyWheels) {
 				for (var v = 0; v < whl[i].legacyWheels.length; v++) {
 					var lW = whl[i].legacyWheels[v];
@@ -13172,16 +13309,16 @@ function mainEngineLoop(currentTime) {
 	physicsAccumulator += dt;
 
 	// --- 2. FIXED LOGIC STEP ---
+	var ranTick = false;
 	while (physicsAccumulator >= PHYSICS_TICK_MS) {
 		doGameTick(); 
 		physicsAccumulator -= PHYSICS_TICK_MS;
-		
-		// TETHERED CLASSIC RENDERING
-		// Forces 1 render per logic tick, allowing FPS to match TPS indefinitely!
-		if (!window.smoothRendering) {
-			render();
-			updateFPSCounter(currentTime);
-		}
+		ranTick = true;
+	}
+
+	if (!window.smoothRendering && ranTick) {
+		render();
+		updateFPSCounter(currentTime);
 	}
 
 	// --- 3. DECOUPLED SMOOTH RENDERING ---
@@ -14737,6 +14874,8 @@ var ana = 0, cntan = 0, cntovn = 0;
 var flk = false;
 var winner = false;
 var raceStartCountdown = 0;
+var countdownAccum = 0;
+var countdownTicked = true;
 var iclear = 0;
 var holdcnt = 0;
 var gocnt = 0;
@@ -14994,7 +15133,7 @@ function drawinter() {
 		}
 	}
 	if (holdit) {
-		holdcnt++;
+		holdcnt += tpsScale;
 		var exitnow = false;
 		if ((u[0].handb) && (holdcnt > 50)) {
 			exitnow = true;
@@ -15004,9 +15143,7 @@ function drawinter() {
 			exitnow = true;
 			enter = 2;
 		}
-		if (holdcnt == 100) {
-			exitnow = true;
-		}
+		if (holdcnt >= 100) exitnow = true;
 		if (exitnow) {
 			if (engstarted) {
 				engsource.loop = false;
@@ -15255,22 +15392,22 @@ function drawinter() {
 	}
 	if (!holdit) {
 		if ((raceStartCountdown != 0 || gocntdrop > 4) && (raceStartCountdown < 65)) {
-			if (raceStartCountdown == 63) {
+			if (raceStartCountdown == 63 && countdownTicked) {
 				gocnt = 3;
 				gocntdrop = 16;
 				playsnd("three", 1);
 			}
-			if (raceStartCountdown == 41) {
+			if (raceStartCountdown == 41 && countdownTicked) {
 				gocnt = 2;
 				gocntdrop = 16;
 				playsnd("two", 1);
 			}
-			if (raceStartCountdown == 24) {
+			if (raceStartCountdown == 24 && countdownTicked) {
 				gocnt = 1;
 				gocntdrop = 16;
 				playsnd("one", 1);
 			}
-			if (raceStartCountdown == 2) {
+			if (raceStartCountdown == 2 && countdownTicked) {
 				gocnt = 0;
 				gocntdrop = 16;
 				playsnd("go", 1);
@@ -15301,7 +15438,7 @@ function drawinter() {
 			} else {
 				drawcs(100, "Go!", 0, 0, 0, 3);
 			}
-			gocntdrop--;
+			if (countdownTicked && gocntdrop > 0) gocntdrop--;
 		}
 		if (looped != 0) {
 			if ((loop[0] == 2) && ((Math.abs(travxy[0]) > 110) || (Math.abs(travzy[0]) > 110))) {
@@ -18001,7 +18138,7 @@ function rewindreplay() {
 		nbsq[c] = 0;
 		car[c].fcnt = 0;
 		fixcar(c);
-		carobj[car[c].typ].alpha = 1;
+		car[c].fxAlpha = 0;
 		if (repcar[c].destat < 0) {
 			destnow[c] = true;
 			cntdest[c] = 7;
@@ -18039,7 +18176,7 @@ function replay() {
 		if (destnow[c]) {
 			if (cntdest[c] < 6) {
 				if (embos[c] == 0) {
-					carobj[car[c].typ].alpha = 1;
+					car[c].fxAlpha = 0;
 					embodir[c] = Math.floor(Math.random() * 3);
 					if (embodir[c] == 3) {
 						embodir[c] = 0;
@@ -18047,7 +18184,7 @@ function replay() {
 					embomag[c] = (1.2 + (Math.random() * 0.2));
 				}
 				if (embos[c] == 1) {
-					carobj[car[c].typ].alpha = 2;
+					car[c].fxAlpha = 2;
 				}
 				embos[c]++;
 				if (embos[c] == 2) {
@@ -18056,7 +18193,7 @@ function replay() {
 				}
 			} else {
 				if (cntdest[c] == 6) {
-					carobj[car[c].typ].alpha = 1;
+					car[c].fxAlpha = 0;
 					embodir[c] = 0;
 					chipburn(c);
 					embos[c] = 0;
@@ -18081,13 +18218,13 @@ function replay() {
 			}
 		} else {
 			onelec = true;
-			carobj[car[c].typ].alpha = 1;
+			car[c].fxAlpha = 0;
 			if (car[c].fcnt % 2 == 0) {
 				if (Math.random() > 0.333) {
 					if (Math.random() > Math.random()) {
-						carobj[car[c].typ].alpha = 3;
+						car[c].fxAlpha = 3;
 					} else {
-						carobj[car[c].typ].alpha = 2;
+						car[c].fxAlpha = 2;
 					}
 				}
 			}
@@ -18103,6 +18240,7 @@ function replay() {
 					fixcar(c);
 				}
 				car[c].fcnt--;
+				if (car[c].fcnt == 0) car[c].fxAlpha = 0;
 			}
 		}
 		for (var i = 0; i < repcar[c].nreg; i++) {
@@ -18220,7 +18358,7 @@ function hrewindhreplay() {
 		nbsq[c] = 0;
 		car[c].fcnt = 0;
 		fixcar(c);
-		carobj[car[c].typ].alpha = 1;
+		car[c].fxAlpha = 0;
 		if (hrepcar[c].destat < 0) {
 			destnow[c] = true;
 			cntdest[c] = 7;
@@ -18264,13 +18402,17 @@ function hrewindhreplay() {
 }
 function hreplay() {
 	for (var c = 0; c < ncars; c++) {
+		if (onpausefr) {
+    car[c].fxAlpha = 0;
+}
+		if (!onpausefr) {
 		if (hrepcar[c].destat == fr) {
 			destnow[c] = true;
 		}
 		if (destnow[c]) {
 			if (cntdest[c] < 6) {
 				if (embos[c] == 0) {
-					carobj[car[c].typ].alpha = 1;
+					car[c].fxAlpha = 0;
 					embodir[c] = Math.floor(Math.random() * 3);
 					if (embodir[c] == 3) {
 						embodir[c] = 0;
@@ -18278,7 +18420,7 @@ function hreplay() {
 					embomag[c] = (1.2 + (Math.random() * 0.2));
 				}
 				if (embos[c] == 1) {
-					carobj[car[c].typ].alpha = 2;
+					car[c].fxAlpha = 2;
 				}
 				embos[c]++;
 				if (embos[c] == 2) {
@@ -18289,7 +18431,7 @@ function hreplay() {
 				}
 			} else {
 				if (cntdest[c] == 6) {
-					carobj[car[c].typ].alpha = 1;
+					car[c].fxAlpha = 0;
 					embodir[c] = 0;
 					chipburn(c);
 					embos[c] = 0;
@@ -18306,7 +18448,7 @@ function hreplay() {
 				}
 			}
 		}
-		if (!car[c].fcnt) {
+	} else if (car[c].fcnt) {
 			for (var i = 0; i < hrepcar[c].nfix; i++) {
 				if (hrepcar[c].fixat[i] == fr) {
 					car[c].fcnt = 20;
@@ -18314,13 +18456,13 @@ function hreplay() {
 			}
 		} else {
 			onelec = true;
-			carobj[car[c].typ].alpha = 1;
+			car[c].fxAlpha = 0;
 			if (car[c].fcnt % 2 == 0) {
 				if (Math.random() > 0.333) {
 					if (Math.random() > Math.random()) {
-						carobj[car[c].typ].alpha = 3;
+						car[c].fxAlpha = 3;
 					} else {
-						carobj[car[c].typ].alpha = 2;
+						car[c].fxAlpha = 2;
 					}
 				}
 			}
@@ -18336,6 +18478,7 @@ function hreplay() {
 					fixcar(c);
 				}
 				car[c].fcnt--;
+				if (car[c].fcnt == 0) car[c].fxAlpha = 0;
 			}
 		}
 		if (!onpausefr) {
