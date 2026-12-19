@@ -57,7 +57,7 @@ if (typeof customConfigLoaded === 'undefined') {
 	/* global variables! */
 	var gamePlaysItself = false;
 	var FOV = 60; //default 55 (will always default to 55 on mobile devices!)
-	var HDTextures = true;
+	var HDTextures = false;
 	var monoMusic = false;
 	var practiceGame = false;
 	var nfm1 = false;
@@ -2106,35 +2106,43 @@ function cartextures() {
 }
 function gamecartextures() {
 	for (var c = 0; c < ncars; c++) {
-		if (carobj[car[c].typ].loaded == 4) {
-			gl.deleteTexture(carobj[car[c].typ].texture[1]);
-			carobj[car[c].typ].texture[1] = null;
+		var cObj = carobj[car[c].typ];
+		if (cObj.loaded == 4) {
+			gl.deleteTexture(cObj.texture[1]);
+			cObj.texture[1] = null;
 		}
-		carobj[car[c].typ].texture[1] = gl.createTexture();
-		gl.bindTexture(gl.TEXTURE_2D, carobj[car[c].typ].texture[1]);
+		cObj.texture[1] = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, cObj.texture[1]);
 		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cartexture[car[c].typ]);
 		gl.generateMipmap(gl.TEXTURE_2D);
-		var framebuffer = gl.createFramebuffer();
-		gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-		gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, carobj[car[c].typ].texture[1], 0);
-		if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) == gl.FRAMEBUFFER_COMPLETE) {
-			var pixels = new Uint8Array((textureResolution * textureResolution * 4));
-			gl.readPixels(0, 0, textureResolution, textureResolution, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-			for (var p = 0; p < (textureResolution * textureResolution * 4); p += 4) {
-				if ((pixels[p] == 116) && (pixels[p + 1] == 130) && (pixels[p + 2] == 140)) {
-					pixels[p] = skyglass[0];
-					pixels[p + 1] = skyglass[1];
-					pixels[p + 2] = skyglass[2];
-					pixels[p + 3] = 210;
+
+		if (!cObj.isLegacyRad) {
+			var framebuffer = gl.createFramebuffer();
+			gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+			gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, cObj.texture[1], 0);
+			if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) == gl.FRAMEBUFFER_COMPLETE) {
+				var pixels = new Uint8Array(textureResolution * textureResolution * 4);
+				gl.readPixels(0, 0, textureResolution, textureResolution, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+				for (var p = 0; p < pixels.length; p += 4) {
+					if (pixels[p] == 116 && pixels[p + 1] == 130 && pixels[p + 2] == 140) {
+						pixels[p] = skyglass[0];
+						pixels[p + 1] = skyglass[1];
+						pixels[p + 2] = skyglass[2];
+						pixels[p + 3] = 210;
+					}
 				}
+				gl.bindTexture(gl.TEXTURE_2D, cObj.texture[1]);
+				gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, textureResolution, textureResolution, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+				gl.generateMipmap(gl.TEXTURE_2D);
+
+				// Cache clean + live CPU buffers so burn() and fixcar() never call gl.readPixels
+				cObj.cleanPixels = new Uint8Array(pixels);
+				cObj.livePixels = pixels;
 			}
-			gl.bindTexture(gl.TEXTURE_2D, carobj[car[c].typ].texture[1]);
-			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, textureResolution, textureResolution, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-			gl.generateMipmap(gl.TEXTURE_2D);
+			gl.deleteFramebuffer(framebuffer);
 		}
-		gl.deleteFramebuffer(framebuffer);
-		carobj[car[c].typ].ont = 1;
-		carobj[car[c].typ].loaded = 4;
+		cObj.ont = 1;
+		cObj.loaded = 4;
 	}
 }
 function groundtexture(n, r, g, b, huef, satf) {
@@ -2910,22 +2918,26 @@ function drawparticle(rad, ox, oy, oz, omat) {
 		if (rmat == null) rmat = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 
 		// Build a temporary ModelView matrix for the shader so we don't mutate the original!
-		var mvMat = new Float32Array(16);
-		for(var i=0; i<16; i++) mvMat[i] = rmat[i];
+		var mvMat = _drawMvMat;
+		for (var i = 0; i < 16; i++) mvMat[i] = rmat[i];
 		mvMat[12] = (rx - camx);
 		mvMat[13] = (ry - camy);
 		mvMat[14] = (rz - camz);
 
+		gl.useProgram(programInfo[0].program);
+		if (programInfo[0].attribLocations.vertexNormal !== -1) {
+			gl.disableVertexAttribArray(programInfo[0].attribLocations.vertexNormal);
+			gl.vertexAttrib3f(programInfo[0].attribLocations.vertexNormal, 0.0, 1.0, 0.0);
+		}
 		gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
 		gl.vertexAttribPointer(programInfo[0].attribLocations.vertexPosition, 3, gl.FLOAT, false, 0, 0);
 		gl.enableVertexAttribArray(programInfo[0].attribLocations.vertexPosition);
-		
+
 		gl.bindBuffer(gl.ARRAY_BUFFER, rad.cbuf);
 		gl.vertexAttribPointer(programInfo[0].attribLocations.vertexColor, 4, gl.FLOAT, false, 0, 0);
 		gl.enableVertexAttribArray(programInfo[0].attribLocations.vertexColor);
-		
+
 		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, rad.ibuf);
-		gl.useProgram(programInfo[0].program);
 		if (programInfo[0].uniformLocations.uEnableShadows) gl.uniform1f(programInfo[0].uniformLocations.uEnableShadows, 0.0);
 		
 		gl.uniformMatrix4fv(programInfo[0].uniformLocations.projectionMatrix, false, cmat);
@@ -3228,22 +3240,22 @@ function drawrad3D(rad, ox, oy, oz, omat, forceUnlit) {
 			// the corners are left blank. We draw the exact same buffer as 1-pixel POINTS
 			// to instantly plug all the transparent holes, creating a perfectly continuous line!
 			//gl.drawElements(gl.POINTS, rad.edgeCount, gl.UNSIGNED_SHORT, 0);
-			if (window.useRaycastShadows && window.shadowMapNear && window.shadowMapFar) {
-				if (programInfo[0].uniformLocations.uLightSpaceMatrixNear) gl.uniformMatrix4fv(programInfo[0].uniformLocations.uLightSpaceMatrixNear, false, window.uLightSpaceMatrixNear);
-				if (programInfo[0].uniformLocations.uLightSpaceMatrixFar) gl.uniformMatrix4fv(programInfo[0].uniformLocations.uLightSpaceMatrixFar, false, window.uLightSpaceMatrixFar);
-				if (programInfo[0].uniformLocations.uCamPos) gl.uniform3f(programInfo[0].uniformLocations.uCamPos, camx, camy, camz);
-				if (programInfo[0].uniformLocations.uShadowDarkness) gl.uniform1f(programInfo[0].uniformLocations.uShadowDarkness, window.shadowDarkness);
-				if (programInfo[0].uniformLocations.uShadowTexelNear) gl.uniform1f(programInfo[0].uniformLocations.uShadowTexelNear, texelDepthNear);
-				if (programInfo[0].uniformLocations.uShadowTexelFar) gl.uniform1f(programInfo[0].uniformLocations.uShadowTexelFar, texelDepthFar);
+			//if (window.useRaycastShadows && window.shadowMapNear && window.shadowMapFar) {
+				//if (programInfo[0].uniformLocations.uLightSpaceMatrixNear) gl.uniformMatrix4fv(programInfo[0].uniformLocations.uLightSpaceMatrixNear, false, window.uLightSpaceMatrixNear);
+				//if (programInfo[0].uniformLocations.uLightSpaceMatrixFar) gl.uniformMatrix4fv(programInfo[0].uniformLocations.uLightSpaceMatrixFar, false, window.uLightSpaceMatrixFar);
+				//if (programInfo[0].uniformLocations.uCamPos) gl.uniform3f(programInfo[0].uniformLocations.uCamPos, camx, camy, camz);
+				//if (programInfo[0].uniformLocations.uShadowDarkness) gl.uniform1f(programInfo[0].uniformLocations.uShadowDarkness, window.shadowDarkness);
+				//if (programInfo[0].uniformLocations.uShadowTexelNear) gl.uniform1f(programInfo[0].uniformLocations.uShadowTexelNear, texelDepthNear);
+				//if (programInfo[0].uniformLocations.uShadowTexelFar) gl.uniform1f(programInfo[0].uniformLocations.uShadowTexelFar, texelDepthFar);
 				
-				gl.activeTexture(gl.TEXTURE1);
-				gl.bindTexture(gl.TEXTURE_2D, window.shadowMapNear);
-				if (programInfo[0].uniformLocations.uShadowMapNear) gl.uniform1i(programInfo[0].uniformLocations.uShadowMapNear, 1);
+				//gl.activeTexture(gl.TEXTURE1);
+				//gl.bindTexture(gl.TEXTURE_2D, window.shadowMapNear);
+				//if (programInfo[0].uniformLocations.uShadowMapNear) gl.uniform1i(programInfo[0].uniformLocations.uShadowMapNear, 1);
 				
-				gl.activeTexture(gl.TEXTURE2);
-				gl.bindTexture(gl.TEXTURE_2D, window.shadowMapFar);
-				if (programInfo[0].uniformLocations.uShadowMapFar) gl.uniform1i(programInfo[0].uniformLocations.uShadowMapFar, 2);
-			}
+				//gl.activeTexture(gl.TEXTURE2);
+				//gl.bindTexture(gl.TEXTURE_2D, window.shadowMapFar);
+				//if (programInfo[0].uniformLocations.uShadowMapFar) gl.uniform1i(programInfo[0].uniformLocations.uShadowMapFar, 2);
+			//}
 		}
 	}
 
@@ -5634,7 +5646,10 @@ function dustup(tskd, c, mst, x, y, z, sx, sz, smag, tlt, capsz) {
 			ui = ndst;
 			ndst++;
 		}
-		dust[ui] = newdust();
+		if (!dust[ui]) {
+			dust[ui] = newdust();
+			dust[ui].mat = mat4.create();
+		}
 		if (!capsz) {
 			var fk = Math.random();
 			dust[ui].x = ((x + (car[c].x * fk)) / (1 + fk));
@@ -5672,10 +5687,17 @@ function dustup(tskd, c, mst, x, y, z, sx, sz, smag, tlt, capsz) {
 			dust[ui].tx += 6;
 		}
 		dust[ui].ta = 0;
-		dust[ui].mat = mat4.create();
+		if (!dust[ui]) {
+			dust[ui] = newdust();
+			dust[ui].mat = mat4.create();
+		}
 		dwer[ui] = ui;
 	}
 }
+
+var _dustWer = [];
+var _dustDist = [];
+
 function dustfly() {
 	var nfly = false;
 	for (var i = 0; i < ndst; i++) {
@@ -5694,7 +5716,8 @@ function dustfly() {
 			} else {
 				mlt = (1 + (1 - Math.abs((msin(camxz) * msin(camxz)) - vfz)));
 			}
-			dust[i].mat = mat4.create();
+			if (!dust[i].mat) dust[i].mat = mat4.create();
+			else mat4.identity(dust[i].mat);
 			mat4.rotate(dust[i].mat, dust[i].mat, (camxz * (Math.PI / 180)), [0, -1, 0]);
 			mat4.rotate(dust[i].mat, dust[i].mat, (camzy * (Math.PI / 180)), [-1, 0, 0]);
 			mat4.rotate(dust[i].mat, dust[i].mat, (dust[i].rot * (Math.PI / 180)), [0, 0, 1]);
@@ -5729,8 +5752,8 @@ function dustfly() {
 		}
 	}
 	if (nfly) {
-		var wer = [];
-		var dustd = [];
+		var wer = _dustWer;
+		var dustd = _dustDist;
 		for (var i = 0; i < ndst; i++) {
 			wer[i] = 0;
 			dustd[i] = pyd(dust[i].x, camx, dust[i].y, camy, dust[i].z, camz);
@@ -6766,7 +6789,88 @@ function unlockedcar() {
 	}
 }
 
+var _cmatScenery = mat4.create();
+var _cmatStage = mat4.create();
+var _lightProj = mat4.create();
+var _sunView = mat4.create();
+var _lightSpaceNear = mat4.create();
+var _lightSpaceFar = mat4.create();
+var _sunEye = [0, 0, 0];
+var _sunTarget = [0, 0, 0];
 
+function drawShadowCasters(alphaPass, area, tX, tZ) {
+	for (var i = 0; i < nb; i++) {
+		var obj = build[obo[i].typ];
+		var reach = area + (obj.colrad || 100);
+		if (Math.abs(obo[i].x - tX) > reach || Math.abs(obo[i].z - tZ) > reach) continue;
+		var ix = lerp(obo[i].px !== undefined ? obo[i].px : obo[i].x, obo[i].x, alphaPass);
+		var iy = lerp(obo[i].py !== undefined ? obo[i].py : obo[i].y, obo[i].y, alphaPass);
+		var iz = lerp(obo[i].pz !== undefined ? obo[i].pz : obo[i].z, obo[i].z, alphaPass);
+		var imat = lerpMat(obo[i].pmat, obo[i].mat, alphaPass);
+		drawrad3D(obj, ix, iy, iz, imat);
+	}
+	for (var c = 0; c < ncars; c++) {
+		var cObj = carobj[car[c].typ];
+		var cReach = area + (cObj.colrad || 30);
+		if (Math.abs(car[c].x - tX) > cReach || Math.abs(car[c].z - tZ) > cReach) continue;
+		var ix = lerp(car[c].px !== undefined ? car[c].px : car[c].x, car[c].x, alphaPass);
+		var iy = lerp(car[c].py !== undefined ? car[c].py : car[c].y, car[c].y, alphaPass);
+		var iz = lerp(car[c].pz !== undefined ? car[c].pz : car[c].z, car[c].z, alphaPass);
+		var imat = lerpMat(car[c].pmat, car[c].mat, alphaPass);
+		drawrad3D(cObj, ix, iy, iz, imat);
+
+		if (cObj.visualWheels) {
+			for (var w = 0; w < cObj.visualWheels.length; w++) {
+				var vw = cObj.visualWheels[w];
+				if (!car[c].whl || !car[c].whl.legacyWheels || !car[c].whl.legacyWheels[w]) continue;
+				var lW = car[c].whl.legacyWheels[w];
+				var wix = lerp(lW.px !== undefined ? lW.px : lW.x, lW.x, alphaPass);
+				var wiy = lerp(lW.py !== undefined ? lW.py : lW.y, lW.y, alphaPass);
+				var wiz = lerp(lW.pz !== undefined ? lW.pz : lW.z, lW.z, alphaPass);
+				var wimat = lerpMat(lW.pmat, lW.mat, alphaPass);
+				drawrad3D(vw.mesh, wix, wiy, wiz, wimat);
+			}
+		} else if (car[c].whl) {
+			for (var w = 0; w < car[c].whl.length; w++) {
+				var k = (w >= 2) ? 1 : 0;
+				var wh = car[c].whl[w];
+				var wix = lerp(wh.px !== undefined ? wh.px : wh.x, wh.x, alphaPass);
+				var wiy = lerp(wh.py !== undefined ? wh.py : wh.y, wh.y, alphaPass);
+				var wiz = lerp(wh.pz !== undefined ? wh.pz : wh.z, wh.z, alphaPass);
+				var wimat = lerpMat(wh.pmat, wh.mat, alphaPass);
+				drawrad3D(tired[car[c].typ][k], wix, wiy, wiz, wimat);
+			}
+		}
+	}
+}
+
+function bakeCascade(fbo, area, outMatrixArray, alphaPass) {
+	mat4.ortho(_lightProj, -area, area, -area, area, 1.0, 3000.0);
+
+	var tX = car[0] ? car[0].x : camx;
+	var tY = car[0] ? car[0].y : camy;
+	var tZ = car[0] ? car[0].z : camz;
+	var lLen = Math.sqrt(lvx * lvx + lvy * lvy + lvz * lvz) || 1.0;
+	var nlx = lvx / lLen, nly = lvy / lLen, nlz = lvz / lLen;
+	var safeUpVec = Math.abs(nly) > 0.99 ? [0, 0, -1] : [0, 1, 0];
+	_sunEye[0] = tX + nlx * 1500; _sunEye[1] = tY + nly * 1500; _sunEye[2] = tZ + nlz * 1500;
+	_sunTarget[0] = tX; _sunTarget[1] = tY; _sunTarget[2] = tZ;
+	mat4.lookAt(_sunView, _sunEye, _sunTarget, safeUpVec);
+
+	var texelSize = (area * 2.0) / window.shadowResolution;
+	_sunView[12] = Math.round(_sunView[12] / texelSize) * texelSize;
+	_sunView[13] = Math.round(_sunView[13] / texelSize) * texelSize;
+
+	window.activeLightViewMatrix = _sunView;
+	mat4.multiply(outMatrixArray, _lightProj, _sunView);
+	cmat = _lightProj;
+
+	gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+	gl.viewport(0, 0, window.shadowResolution, window.shadowResolution);
+	gl.clearColor(1.0, 1.0, 1.0, 1.0);
+	gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+	drawShadowCasters(alphaPass, area, tX, tZ);
+}
 
 function render() {
 	var alpha = physicsAccumulator / PHYSICS_TICK_MS;
@@ -6794,14 +6898,14 @@ function render() {
 	var zNear = 4.0;
 
 	// 1. SCENERY MATRIX (Massive Render Distance for Backgrounds)
-	var cmatScenery = mat4.create();
+	var cmatScenery = _cmatScenery;
 	mat4.perspective(cmatScenery, iFov, aspect, zNear, 150000.0);
 	mat4.rotate(cmatScenery, cmatScenery, (iCamZY * (Math.PI / 180)), [1, 0, 0]);
 	mat4.rotate(cmatScenery, cmatScenery, (iCamXZ * (Math.PI / 180)), [0, 1, 0]);
 
 	// 2. STAGE MATRIX (Dynamic Performance Cutoff for Track & Cars)
-	var cmatStage = mat4.create();
-	var dynamicZFar = Math.max(500, fogdist + 500); //render distance
+	var cmatStage = _cmatStage;
+	var dynamicZFar = Math.max(500, fogdist + 500);
 	mat4.perspective(cmatStage, iFov, aspect, zNear, dynamicZFar);
 	mat4.rotate(cmatStage, cmatStage, (iCamZY * (Math.PI / 180)), [1, 0, 0]);
 	mat4.rotate(cmatStage, cmatStage, (iCamXZ * (Math.PI / 180)), [0, 1, 0]);
@@ -6810,18 +6914,20 @@ function render() {
 	cmat = cmatStage; 
 
 	skydom.x = camx;
-	skydom.y = camy; 
+	skydom.y = camy;
 	skydom.z = camz;
-	skydom.mat = mat4.create(); 
+	if (!skydom.mat) skydom.mat = mat4.create();
+	else mat4.identity(skydom.mat);
 	mat4.rotate(skydom.mat, skydom.mat, ((180 - iCamXZ) * (Math.PI / 180)), [0, 1, 0]);
 
 	// --- UNIVERSAL CAMERA TRACKING ---
 	// This locks the infinite base floor's X and Z to the camera across all game screens!
 	if (window.proceduralBaseFloor) {
 		window.proceduralBaseFloor.x = camx;
-		window.proceduralBaseFloor.y = 0; // World height is baked into the vertices
+		window.proceduralBaseFloor.y = 0;
 		window.proceduralBaseFloor.z = camz;
-		window.proceduralBaseFloor.mat = mat4.create();
+		if (!window.proceduralBaseFloor.mat) window.proceduralBaseFloor.mat = mat4.create();
+		else mat4.identity(window.proceduralBaseFloor.mat);
 	}
 	// ---------------------------------
 
@@ -6832,89 +6938,13 @@ function render() {
 		if (window.useRaycastShadows) {
 			initShadows();
 			window.isShadowPass = true;
-			
-			// Disable culling because NFM models use double-sided/single-plane geometry
 			gl.disable(gl.CULL_FACE);
 
-			function drawShadowCasters(alphaPass, area, tX, tZ) {
- 			for (var i = 0; i < nb; i++) {
- 				var obj = build[obo[i].typ];
- 				var reach = area + (obj.colrad || 100);
- 				if (Math.abs(obo[i].x - tX) > reach || Math.abs(obo[i].z - tZ) > reach) continue;
- 				var ix = lerp(obo[i].px !== undefined ? obo[i].px : obo[i].x, obo[i].x, alphaPass);
- 				var iy = lerp(obo[i].py !== undefined ? obo[i].py : obo[i].y, obo[i].y, alphaPass);
- 				var iz = lerp(obo[i].pz !== undefined ? obo[i].pz : obo[i].z, obo[i].z, alphaPass);
- 				var imat = lerpMat(obo[i].pmat, obo[i].mat, alphaPass);
- 				drawrad3D(obj, ix, iy, iz, imat);
- 			}
- 			for (var c = 0; c < ncars; c++) {
- 				var cObj = carobj[car[c].typ];
- 				var cReach = area + (cObj.colrad || 30);
- 				if (Math.abs(car[c].x - tX) > cReach || Math.abs(car[c].z - tZ) > cReach) continue;
-					var ix = lerp(car[c].px !== undefined ? car[c].px : car[c].x, car[c].x, alphaPass);
-					var iy = lerp(car[c].py !== undefined ? car[c].py : car[c].y, car[c].y, alphaPass);
-					var iz = lerp(car[c].pz !== undefined ? car[c].pz : car[c].z, car[c].z, alphaPass);
-					var imat = lerpMat(car[c].pmat, car[c].mat, alphaPass);
-					drawrad3D(cObj, ix, iy, iz, imat);
-					
-					if (cObj.visualWheels) {
-						for (var w = 0; w < cObj.visualWheels.length; w++) {
-							var vw = cObj.visualWheels[w];
-							if (!car[c].whl || !car[c].whl.legacyWheels || !car[c].whl.legacyWheels[w]) continue; 
-							var lW = car[c].whl.legacyWheels[w];
-							var wix = lerp(lW.px !== undefined ? lW.px : lW.x, lW.x, alphaPass);
-							var wiy = lerp(lW.py !== undefined ? lW.py : lW.y, lW.y, alphaPass);
-							var wiz = lerp(lW.pz !== undefined ? lW.pz : lW.z, lW.z, alphaPass);
-							var wimat = lerpMat(lW.pmat, lW.mat, alphaPass);
-							drawrad3D(vw.mesh, wix, wiy, wiz, wimat);
-						}
-					} else if (car[c].whl) {
-						for (var w = 0; w < car[c].whl.length; w++) {
-							var k = (w >= 2) ? 1 : 0;
-							var wh = car[c].whl[w];
-							var wix = lerp(wh.px !== undefined ? wh.px : wh.x, wh.x, alphaPass);
-							var wiy = lerp(wh.py !== undefined ? wh.py : wh.y, wh.y, alphaPass);
-							var wiz = lerp(wh.pz !== undefined ? wh.pz : wh.z, wh.z, alphaPass);
-							var wimat = lerpMat(wh.pmat, wh.mat, alphaPass);
-							drawrad3D(tired[car[c].typ][k], wix, wiy, wiz, wimat);
-						}
-					}
-				}
-			}
+			window.uLightSpaceMatrixNear = _lightSpaceNear;
+			bakeCascade(window.shadowFBONear, window.shadowAreaNear || 120.0, window.uLightSpaceMatrixNear, alpha);
 
-			function bakeCascade(fbo, area, outMatrixArray) {
-				var lightProj = mat4.create();
-				mat4.ortho(lightProj, -area, area, -area, area, 1.0, 3000.0);
-
-				var sunView = mat4.create();
-				var tX = car[0] ? car[0].x : camx;
-				var tY = car[0] ? car[0].y : camy;
-				var tZ = car[0] ? car[0].z : camz;
-				var lLen = Math.sqrt(lvx*lvx + lvy*lvy + lvz*lvz) || 1.0;
-				var nlx = lvx / lLen, nly = lvy / lLen, nlz = lvz / lLen;
-				var safeUpVec = Math.abs(nly) > 0.99 ? [0, 0, -1] : [0, 1, 0];
-				mat4.lookAt(sunView, [tX + nlx*1500, tY + nly*1500, tZ + nlz*1500], [tX, tY, tZ], safeUpVec);
-
-				var texelSize = (area * 2.0) / window.shadowResolution;
-				sunView[12] = Math.round(sunView[12] / texelSize) * texelSize;
-				sunView[13] = Math.round(sunView[13] / texelSize) * texelSize;
-				
-				window.activeLightViewMatrix = sunView;
-				mat4.multiply(outMatrixArray, lightProj, sunView);
-				cmat = lightProj;
-
-				gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-				gl.viewport(0, 0, window.shadowResolution, window.shadowResolution);
-				gl.clearColor(1.0, 1.0, 1.0, 1.0);
-				gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-				drawShadowCasters(alpha, area, tX, tZ);
-			}
-
-			window.uLightSpaceMatrixNear = mat4.create();
-			bakeCascade(window.shadowFBONear, window.shadowAreaNear || 120.0, window.uLightSpaceMatrixNear);
-			
-			window.uLightSpaceMatrixFar = mat4.create();
-			bakeCascade(window.shadowFBOFar, window.shadowAreaFar || 800.0, window.uLightSpaceMatrixFar);
+			window.uLightSpaceMatrixFar = _lightSpaceFar;
+			bakeCascade(window.shadowFBOFar, window.shadowAreaFar || 800.0, window.uLightSpaceMatrixFar, alpha);
 
 			window.isShadowPass = false;
 			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -9974,7 +10004,11 @@ function inishmad() {
 }
 var onautocorrect = 0;
 var flipont = false;
+var _triVertX = new Float64Array(3);
+var _triVertY = new Float64Array(3);
+var _triVertZ = new Float64Array(3);
 function drive() {
+	var vertx = [0, 0, 0], verty = [0, 0, 0], vertz = [0, 0, 0];
 	if (ncars != 1) {
 		for (var c = 0; c < ncars; c++) {
 			for (var xc = 0; xc < ncars; xc++) {
@@ -10879,9 +10913,9 @@ function drive() {
 							normy = 0,
 							normz = 0;
 							for (var i = 0; i < (rad.ni / 3); i++) {
-								var vertx = [];
-								var verty = [];
-								var vertz = [];
+								var vertx = _triVertX;
+								var verty = _triVertY;
+								var vertz = _triVertZ;
 								for (var v = 0; v < 3; v++) {
 									var vp = rad.tri[((i * 9) + (v * 3))];
 									vertx[v] = ( - (rad.vrt[(vp * 3)] * rad.mat[0]) + (rad.vrt[((vp * 3) + 2)] * rad.mat[8]));
@@ -12897,31 +12931,21 @@ function regn(nr, k, mag, c) {
 }
 function burn(c) {
 	var rad = carobj[car[c].typ];
-	// --- BYPASS FOR LEGACY .RAD MODELS ---
-	if (rad.isLegacyRad) {
-		return;
+	if (rad.isLegacyRad || !rad.livePixels) return;
+
+	var pixels = rad.livePixels;
+	var len = textureResolution * textureResolution * 4;
+	for (var p = bshft[c]; p < len; p += 12) {
+		pixels[p] = (14 + (pixels[p] * 0.6667)) | 0;
+		pixels[p + 1] = (4 + (pixels[p + 1] * 0.6667)) | 0;
+		pixels[p + 2] = (pixels[p + 2] * 0.6667) | 0;
 	}
-	var framebuffer = gl.createFramebuffer();
-	gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-	gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rad.texture[1], 0);
-	var pixels = null;
-	if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) == gl.FRAMEBUFFER_COMPLETE) {
-		pixels = new Uint8Array((textureResolution * textureResolution * 4));
-		gl.readPixels(0, 0, textureResolution, textureResolution, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-		for (var p = bshft[c]; p < (textureResolution * textureResolution * 4); p += 12) {
-			pixels[p] = (14 + (pixels[p] * 0.6667));
-			pixels[p + 1] = (4 + (pixels[p + 1] * 0.6667));
-			pixels[p + 2] = (pixels[p + 2] * 0.6667);
-		}
-		gl.bindTexture(gl.TEXTURE_2D, rad.texture[1]);
-		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, textureResolution, textureResolution, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-		gl.generateMipmap(gl.TEXTURE_2D);
-	}
-	gl.deleteFramebuffer(framebuffer);
+	gl.bindTexture(gl.TEXTURE_2D, rad.texture[1]);
+	gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, textureResolution, textureResolution, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+	gl.generateMipmap(gl.TEXTURE_2D);
+
 	bshft[c] += 4;
-	if (bshft[c] == 12) {
-		bshft[c] = 0;
-	}
+	if (bshft[c] == 12) bshft[c] = 0;
 }
 function chipburn(c) {
 	var rad = carobj[car[c].typ];
@@ -12939,51 +12963,28 @@ function chipburn(c) {
 }
 function fixcar(c) {
 	var rad = carobj[car[c].typ];
-	// --- BYPASS RESET FOR LEGACY .RAD MODELS ---
 	if (rad.isLegacyRad) {
-		//rad.alpha = 1;
-		rad.loaded = 2; // Keeps the rendering flag active
+		rad.loaded = 2;
 		return;
 	}
-	//rad.alpha = 1;
-	rad.dvert = [];
+	if (!rad.dvert) rad.dvert = new Float32Array(rad.ni * 3);
 	for (var i = 0; i < rad.ni; i++) {
-		rad.dvert[(i * 3)] = -rad.vrt[(rad.tri[(i * 3)] * 3)];
-		rad.dvert[((i * 3) + 1)] = rad.vrt[((rad.tri[(i * 3)] * 3) + 1)];
-		rad.dvert[((i * 3) + 2)] = rad.vrt[((rad.tri[(i * 3)] * 3) + 2)];
+		var vi = rad.tri[i * 3] * 3;
+		rad.dvert[i * 3] = -rad.vrt[vi];
+		rad.dvert[i * 3 + 1] = rad.vrt[vi + 1];
+		rad.dvert[i * 3 + 2] = rad.vrt[vi + 2];
 	}
 	rad.iscar = 2;
-	rad.loaded = 0;
-	gl.deleteBuffer(rad.vbuf);
-	rad.vbuf = null;
-	rad.vbuf = gl.createBuffer();
-	gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
-	gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(rad.dvert), gl.STATIC_DRAW);
-	gl.deleteTexture(rad.texture[1]);
-	rad.texture[1] = null;
-	rad.texture[1] = gl.createTexture();
-	gl.bindTexture(gl.TEXTURE_2D, rad.texture[1]);
-	gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cartexture[car[c].typ]);
-	gl.generateMipmap(gl.TEXTURE_2D);
-	var framebuffer = gl.createFramebuffer();
-	gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-	gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rad.texture[1], 0);
-	if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) == gl.FRAMEBUFFER_COMPLETE) {
-		var pixels = new Uint8Array((textureResolution * textureResolution * 4));
-		gl.readPixels(0, 0, textureResolution, textureResolution, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-		for (var p = 0; p < (textureResolution * textureResolution * 4); p += 4) {
-			if ((pixels[p] == 116) && (pixels[p + 1] == 130) && (pixels[p + 2] == 140)) {
-				pixels[p] = skyglass[0];
-				pixels[p + 1] = skyglass[1];
-				pixels[p + 2] = skyglass[2];
-				pixels[p + 3] = 210;
-			}
-		}
+	if (animateCrashes && rad.vbuf) {
+		gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
+		gl.bufferData(gl.ARRAY_BUFFER, rad.dvert, gl.STATIC_DRAW);
+	}
+	if (rad.cleanPixels && rad.livePixels && rad.texture && rad.texture[1]) {
+		rad.livePixels.set(rad.cleanPixels);
 		gl.bindTexture(gl.TEXTURE_2D, rad.texture[1]);
-		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, textureResolution, textureResolution, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+		gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, textureResolution, textureResolution, gl.RGBA, gl.UNSIGNED_BYTE, rad.livePixels);
 		gl.generateMipmap(gl.TEXTURE_2D);
 	}
-	gl.deleteFramebuffer(framebuffer);
 	rad.loaded = 2;
 }
 function rotomat(xp, yp, an) {
@@ -13123,6 +13124,7 @@ function savePreviousStates() {
 	if (typeof fase === 'undefined' || fase < 2) return;
 
 	// 3. Safely cache Racing Cars, their Shadows, and their Wheels
+	// 3. Safely cache Racing Cars, their Shadows, and their Wheels
 	if (typeof ncars !== 'undefined' && typeof car !== 'undefined') {
 		for (var c = 0; c < ncars; c++) {
 			if (!car[c]) continue;
@@ -13155,18 +13157,17 @@ function savePreviousStates() {
 					}
 				}
 			}
-			var inRace = (fase >= 7 && fase <= 10);
- if (inRace) {
- 	if (typeof obo !== 'undefined') {
- 		for (var i = 0; i < nb; i++) {
- 			if (!obo[i]) continue;
- 			obo[i].px = obo[i].x; obo[i].py = obo[i].y; obo[i].pz = obo[i].z;
- 			if (!obo[i].pmat) obo[i].pmat = new Float32Array(16);
- 			if (obo[i].mat) for (var j=0; j<16; j++) obo[i].pmat[j] = obo[i].mat[j];
- 		}
- 	}
- 	return;
- }
+		}
+		if (fase >= 7 && fase <= 10) {
+			if (typeof obo !== 'undefined') {
+				for (var i = 0; i < nb; i++) {
+					if (!obo[i]) continue;
+					obo[i].px = obo[i].x; obo[i].py = obo[i].y; obo[i].pz = obo[i].z;
+					if (!obo[i].pmat) obo[i].pmat = new Float32Array(16);
+					if (obo[i].mat) for (var j=0; j<16; j++) obo[i].pmat[j] = obo[i].mat[j];
+				}
+			}
+			return;
 		}
 	}
 	
@@ -13306,14 +13307,23 @@ function mainEngineLoop(currentTime) {
 	}
 	// ------------------------------------------
 
+	// Snap near-16.67ms vsync jitter (e.g. 59.94Hz = 16.683ms or 16.4ms) to avoid 0-tick/2-tick beat stutter
+	if (Math.abs(dt - PHYSICS_TICK_MS) < 1.5 && physicsAccumulator < PHYSICS_TICK_MS * 0.5) {
+		dt = PHYSICS_TICK_MS;
+	}
 	physicsAccumulator += dt;
 
 	// --- 2. FIXED LOGIC STEP ---
 	var ranTick = false;
-	while (physicsAccumulator >= PHYSICS_TICK_MS) {
-		doGameTick(); 
+	var ticksThisFrame = 0;
+	while (physicsAccumulator >= PHYSICS_TICK_MS && ticksThisFrame < 3) {
+		doGameTick();
 		physicsAccumulator -= PHYSICS_TICK_MS;
 		ranTick = true;
+		ticksThisFrame++;
+	}
+	if (ticksThisFrame === 3 && physicsAccumulator > PHYSICS_TICK_MS) {
+		physicsAccumulator = 0; // Prevent spiral of death after a major pause
 	}
 
 	if (!window.smoothRendering && ranTick) {
@@ -18403,7 +18413,7 @@ function hrewindhreplay() {
 function hreplay() {
 	for (var c = 0; c < ncars; c++) {
 		if (onpausefr) {
-    car[c].fxAlpha = 0;
+	car[c].fxAlpha = 0;
 }
 		if (!onpausefr) {
 		if (hrepcar[c].destat == fr) {
