@@ -6801,7 +6801,7 @@ var _sunTarget = [0, 0, 0];
 function drawShadowCasters(alphaPass, area, tX, tZ) {
 	for (var i = 0; i < nb; i++) {
 		var obj = build[obo[i].typ];
-		var reach = area + (obj.colrad || 100);
+		var reach = (area / Math.max(0.2, Math.abs(lvy) / (Math.hypot(lvx, lvy, lvz) || 1.0))) + 300.0 + (obj.colrad || 100);
 		if (Math.abs(obo[i].x - tX) > reach || Math.abs(obo[i].z - tZ) > reach) continue;
 		var ix = lerp(obo[i].px !== undefined ? obo[i].px : obo[i].x, obo[i].x, alphaPass);
 		var iy = lerp(obo[i].py !== undefined ? obo[i].py : obo[i].y, obo[i].y, alphaPass);
