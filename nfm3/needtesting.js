@@ -1,4 +1,5 @@
 if (!isSecureContext) alert("NFM will not run outside of secure context!!! please use localhost or a server with HTTPS!!!")
+// name ideas! MagicCars, MagicNFM, Need for Magic
 // mtouch = carIsGrounded
 // cd. = carDefinitun.
 rel1 = 0;
@@ -11,6 +12,8 @@ NFMWheels = false;
 swapRotationAndY = false;
 stagePieceIDCustomStart = false;
 reLitPowerLoss = false;
+calcDamageWithTris = false;
+var crashExaggeration = 2.0;
 
 var useClassicScrollingBackground = true; 
 var classicBgImageSrc = "data/track.jpg"; 
@@ -85,7 +88,7 @@ noEndScreenFade = true;
 
 //dont interact with these defaults
 tipsAlwaysEnabled = true;
-animateCrashes = false;
+animateCrashes = true;
 carSelectSmoke = false;
 handBrakeStunt = [];
 flyingCars = false;
@@ -154,7 +157,7 @@ function triggerCustomStageReload() {
 	// Force the engine to instantly jump back to the loading screen to rebuild the stage!
 	stageload = -1;
 	flkun = 1;
-	fase = 3; 
+	gameState = 3; 
 }
 
 function clearCustomStageData() {
@@ -339,7 +342,7 @@ function GoBackVarFix() { /* why does this work? why is it even broken?????? */
 	lvz = -0.5;
 	var fogdist = 10700;
 	setworld(snap, fogc, lvx, lvy, lvz, fogdist);
-	fase = 2;
+	gameState = 2;
 	rd.fillStyle = "#FFFFFF";
 	rd.fillRect(0, 0, canw, canh);
 }
@@ -524,7 +527,7 @@ function newrad3D() {
 
 function loadXRad(file, rad, isStagePiece, isCheckpoint, carID) {
 	rad.loaded = 0;
-	rad.bndmax = 20; // Default collision depth
+	rad.wallDepthTolerance = 20; // Default collision depth
 	rad.skid = -1; // Default to -1
 
 	var rawFile = new XMLHttpRequest();
@@ -674,7 +677,7 @@ function loadXRad(file, rad, isStagePiece, isCheckpoint, carID) {
 						// Apply padding for Stage Pieces to ensure physics triggers
 						var by_limit = Math.abs(vy);
 						if (isStagePiece) {
-							by_limit += rad.bndmax;
+							by_limit += rad.wallDepthTolerance;
 						}
 						if (by_limit > rad.by) rad.by = by_limit;
 						
@@ -764,9 +767,14 @@ function loadXRad(file, rad, isStagePiece, isCheckpoint, carID) {
 			}
 			// ---------------------------
 
+			if (!isStagePiece) {
+				rad.restWebglVerts = new Float32Array(webgl_verts);
+				rad.deformVerts = new Float32Array(webgl_verts);
+				rad.vertColors = new Float32Array(webgl_colors);
+			}
 			rad.vbuf = gl.createBuffer();
 			gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
-			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(webgl_verts), gl.STATIC_DRAW);
+			gl.bufferData(gl.ARRAY_BUFFER, isStagePiece ? new Float32Array(webgl_verts) : rad.deformVerts, isStagePiece ? gl.STATIC_DRAW : gl.DYNAMIC_DRAW);
 
 			rad.nbuf = gl.createBuffer();
 			gl.bindBuffer(gl.ARRAY_BUFFER, rad.nbuf);
@@ -815,7 +823,7 @@ function loadXRad(file, rad, isStagePiece, isCheckpoint, carID) {
 				rad.interact = true;
 				rad.intershad = true;
 				rad.dam = 1;
-				rad.walarc = 0.67;
+				rad.wallNormalThreshold = 0.67;
 				rad.usesSpecialLighting = true;
 			} else {
 				rad.iscar = 1;
@@ -939,7 +947,7 @@ function loadOldRad(file, rad, isStagePiece, isCheckpoint) {
 			
 
 			rad.skid = -1; // Default to -1 unless overridden by road()
-			rad.bndmax = 20; // Default collision depth
+			rad.wallDepthTolerance = 20; // Default collision depth
 			
 			// Helper to compute a flat polygon normal (Classic NFM 2004 3-Point Method)
 			function calculatePolygonNormal(poly_3d) {
@@ -1411,7 +1419,7 @@ function loadOldRad(file, rad, isStagePiece, isCheckpoint) {
 						fsVal = parseInt(line.substring(3, line.indexOf(")")));
 				}
 				if (line.startsWith("grounded(")) {
-						//rad.bndmax = parseInt(line.substring(9, line.indexOf(")"))); //collisions dont work well with this enabled
+						//rad.wallDepthTolerance = parseInt(line.substring(9, line.indexOf(")"))); //collisions dont work well with this enabled
 				}
 				
 				// Detect specific light types based on NFM tags
@@ -1523,9 +1531,13 @@ function loadOldRad(file, rad, isStagePiece, isCheckpoint) {
 			
 			// Main WebGL buffers...
 			
+			if (!isStagePiece) {
+				rad.restWebglVerts = new Float32Array(verts);
+				rad.deformVerts = new Float32Array(verts);
+			}
 			rad.vbuf = gl.createBuffer();
 			gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
-			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+			gl.bufferData(gl.ARRAY_BUFFER, isStagePiece ? new Float32Array(verts) : rad.deformVerts, isStagePiece ? gl.STATIC_DRAW : gl.DYNAMIC_DRAW);
 			
 			rad.nbuf = gl.createBuffer();
 			gl.bindBuffer(gl.ARRAY_BUFFER, rad.nbuf);
@@ -1581,8 +1593,8 @@ function loadOldRad(file, rad, isStagePiece, isCheckpoint) {
 				rad.interact = true;
 				rad.intershad = true;
 				rad.dam = 1;
-				//rad.bndmax = 20;
-				rad.walarc = 0.67;
+				//rad.wallDepthTolerance = 20;
+				rad.wallNormalThreshold = 0.67;
 			} else {
 				rad.iscar = 1;
 			}
@@ -1608,7 +1620,7 @@ function loadOldRad(file, rad, isStagePiece, isCheckpoint) {
 				var bz_limit = Math.abs(vz);
 				
 				if (isStagePiece) {
-					by_limit += rad.bndmax; // Vertical buffer padding spanning the full collision depth
+					by_limit += rad.wallDepthTolerance; // Vertical buffer padding spanning the full collision depth
 				}
 				
 				if (bx_limit > rad.bx) rad.bx = bx_limit;
@@ -1748,25 +1760,25 @@ function loadrad3D(file, rad) {
 						if (rad.dam == null) {
 							rad.dam = 1;
 						}
-						rad.bndmax = 20;
-						rad.walarc = 0.67;
+						rad.wallDepthTolerance = 20;
+						rad.wallNormalThreshold = 0.67;
 					}
 					if (strtsWith(line, "interact()")) {
 						rad.interact = true;
 						if (rad.dam == null) {
 							rad.dam = 1;
 						}
-						rad.bndmax = 20;
-						rad.walarc = 0.67;
+						rad.wallDepthTolerance = 20;
+						rad.wallNormalThreshold = 0.67;
 					}
 					if (strtsWith(line, "dam()")) {
 						rad.dam = 3;
 					}
 					if (strtsWith(line, "bndmax")) {
-						//rad.bndmax = getFloatValue("bndmax", line, 0);
+						//rad.wallDepthTolerance = getFloatValue("bndmax", line, 0);
 					}
 					if (strtsWith(line, "walarc")) {
-						rad.walarc = getFloatValue("walarc", line, 0);
+						rad.wallNormalThreshold = getFloatValue("walarc", line, 0);
 					}
 					if (strtsWith(line, "copyonly()")) {
 						rad.copyonly = true;
@@ -1890,9 +1902,14 @@ function loadrad3D(file, rad) {
 						texu[(i * 2)] = tex[(tri[((i * 3) + 2)] * 2)];
 						texu[((i * 2) + 1)] = (1 - tex[((tri[((i * 3) + 2)] * 2) + 1)]);
 					}
-					rad.vbuf = gl.createBuffer();
-					gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
-					gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vert), gl.STATIC_DRAW);
+					if (rad.iscar) {
+				rad.restWebglVerts = new Float32Array(vert);
+				rad.deformVerts = new Float32Array(vert);
+				rad.dvert = rad.deformVerts; // keeps firexp() / chipburn() working
+			}
+			rad.vbuf = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
+			gl.bufferData(gl.ARRAY_BUFFER, rad.iscar ? rad.deformVerts : new Float32Array(vert), rad.iscar ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
 					if ((!rad.ownlight) && (!rad.ownshade)) {
 						rad.nbuf = gl.createBuffer();
 						gl.bindBuffer(gl.ARRAY_BUFFER, rad.nbuf);
@@ -3100,7 +3117,7 @@ function drawrad3D(rad, ox, oy, oz, omat, forceUnlit) {
 		gl.uniformMatrix4fv(programInfo[pro].uniformLocations.normalMatrix, false, normalMatrix);
 	}
 	
-	var shadowsActive = (window.useRaycastShadows && window.shadowMapNear && window.shadowMapFar && (fase == 7 || fase == 8 || fase == 9 || fase == 10));
+	var shadowsActive = (window.useRaycastShadows && window.shadowMapNear && window.shadowMapFar && (gameState == 7 || gameState == 8 || gameState == 9 || gameState == 10));
 	var texelDepthNear = ((window.shadowAreaNear * 2.0) / window.shadowResolution) / 2999.0;
 	var texelDepthFar  = ((window.shadowAreaFar  * 2.0) / window.shadowResolution) / 2999.0;
 
@@ -4692,11 +4709,11 @@ function loaddata() {
 				}
 			}*/
 			fredo = 0;
-			fase = 1;
+			gameState = 1;
 			if (onskip) {
 				stageloadtyp = 2;
 				stageload = -1;
-				fase = 3;
+				gameState = 3;
 			}
 			for (var i = 0; i < 27; i++) {
 				loadsnd(i);
@@ -5364,10 +5381,10 @@ function chipaway(c, x, y, z, ctmag) {
 			ctmag = -0.3;
 		}
 		chip[ui] = newrad3D();
-		chip[i].rx = ((x * car[c].mat[0]) + (y * car[c].mat[4]) + (z * car[c].mat[8]));
-		chip[i].ry = ((x * car[c].mat[1]) + (y * car[c].mat[5]) + (z * car[c].mat[9]));
-		chip[i].rz = ((x * car[c].mat[2]) + (y * car[c].mat[6]) + (z * car[c].mat[10]));
-		chip[i].cn = c;
+		chip[ui].rx = ((x * car[c].mat[0]) + (y * car[c].mat[4]) + (z * car[c].mat[8]));
+		chip[ui].ry = ((x * car[c].mat[1]) + (y * car[c].mat[5]) + (z * car[c].mat[9]));
+		chip[ui].rz = ((x * car[c].mat[2]) + (y * car[c].mat[6]) + (z * car[c].mat[10]));
+		chip[ui].cn = c;
 		chip[ui].vx = (ctmag * (30 - (Math.random() * 60)));
 		chip[ui].vy = (ctmag * (30 - (Math.random() * 60)));
 		chip[ui].vz = (ctmag * (30 - (Math.random() * 60)));
@@ -5415,9 +5432,10 @@ function chipaway(c, x, y, z, ctmag) {
 		var rmx = ((oy[1] - oy[0]) * (oz[2] - oz[0]) - (oz[1] - oz[0]) * (oy[2] - oy[0]));
 		var rmy = ((oz[1] - oz[0]) * (ox[2] - ox[0]) - (ox[1] - ox[0]) * (oz[2] - oz[0]));
 		var rmz = ((ox[1] - ox[0]) * (oy[2] - oy[0]) - (oy[1] - oy[0]) * (ox[2] - ox[0]));
-		var normx = (rmx / Math.sqrt((rmx * rmx) + (rmy * rmy) + (rmz * rmz)));
-		var normy = (rmy / Math.sqrt((rmx * rmx) + (rmy * rmy) + (rmz * rmz)));
-		var normz = (rmz / Math.sqrt((rmx * rmx) + (rmy * rmy) + (rmz * rmz)));
+		var nlen = Math.sqrt((rmx * rmx) + (rmy * rmy) + (rmz * rmz)) || 1.0;
+		var normx = (rmx / nlen);
+		var normy = (rmy / nlen);
+		var normz = (rmz / nlen);
 		var indice = [];
 		var vert = [];
 		var norm = [];
@@ -5442,20 +5460,36 @@ function chipaway(c, x, y, z, ctmag) {
 		if (roni > 0.667) {
 			chip[ui].ownlight = true;
 		}
+		var carRad = carobj[car[c].typ];
 		chip[ui].vbuf = gl.createBuffer();
 		gl.bindBuffer(gl.ARRAY_BUFFER, chip[ui].vbuf);
 		gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vert), gl.STATIC_DRAW);
 		chip[ui].nbuf = gl.createBuffer();
 		gl.bindBuffer(gl.ARRAY_BUFFER, chip[ui].nbuf);
 		gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(norm), gl.STATIC_DRAW);
-		chip[ui].tbuf = gl.createBuffer();
-		gl.bindBuffer(gl.ARRAY_BUFFER, chip[ui].tbuf);
-		gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(texu), gl.STATIC_DRAW);
 		chip[ui].ibuf = gl.createBuffer();
 		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, chip[ui].ibuf);
 		gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indice), gl.STATIC_DRAW);
+
+		if (carRad.isLegacyRad && carRad.vertColors) {
+			var ci = (vertIdx !== undefined ? vertIdx : 0) * 4;
+			var r = carRad.vertColors[ci] ?? 0.5;
+			var g = carRad.vertColors[ci + 1] ?? 0.5;
+			var b = carRad.vertColors[ci + 2] ?? 0.5;
+			var a = carRad.vertColors[ci + 3] ?? 1.0;
+			var col = new Float32Array([r,g,b,a, r,g,b,a, r,g,b,a]);
+			chip[ui].cbuf = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, chip[ui].cbuf);
+			gl.bufferData(gl.ARRAY_BUFFER, col, gl.STATIC_DRAW);
+			chip[ui].usesSpecialLighting = false;
+			if (a < 1.0) chip[ui].alpha = 1;
+		} else {
+			chip[ui].tbuf = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, chip[ui].tbuf);
+			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(texu), gl.STATIC_DRAW);
+			chip[ui].texture = carRad.texture[1];
+		}
 		chip[ui].mat = mat4.create();
-		chip[ui].texture = carobj[car[c].typ].texture[1];
 		chip[ui].loaded = 1;
 	}
 }
@@ -5490,12 +5524,11 @@ function chipsfly() {
 				chip[i].loaded = 0;
 			}
 			if (chip[i].loaded == 0) {
-				gl.deleteBuffer(chip[i].vbuf);
-				chip[i].vbuf = null;
-				gl.deleteBuffer(chip[i].tbuf);
-				chip[i].tbuf = null;
-				gl.deleteBuffer(chip[i].ibuf);
-				chip[i].ibuf = null;
+				if (chip[i].vbuf) { gl.deleteBuffer(chip[i].vbuf); chip[i].vbuf = null; }
+				if (chip[i].nbuf) { gl.deleteBuffer(chip[i].nbuf); chip[i].nbuf = null; }
+				if (chip[i].tbuf) { gl.deleteBuffer(chip[i].tbuf); chip[i].tbuf = null; }
+				if (chip[i].cbuf) { gl.deleteBuffer(chip[i].cbuf); chip[i].cbuf = null; }
+				if (chip[i].ibuf) { gl.deleteBuffer(chip[i].ibuf); chip[i].ibuf = null; }
 				chip[i].texture = null;
 			} else {
 				nfly = true;
@@ -5523,7 +5556,7 @@ var sprk = [];
 function sprks(cn, x, y, z, sx, sy, sz, cap) {
 	var vdist = Math.sqrt((sx * sx) + (sy * sy) + (sz * sz));
 	if ((vdist > 5) && (!onpausefr)) {
-		if (fase == 7) {
+		if (gameState == 7) {
 			recordsprks(cn, x, y, z, sx, sy, sz, cap);
 		}
 		var oli = 1;
@@ -5632,7 +5665,7 @@ function dustup(tskd, c, mst, x, y, z, sx, sz, smag, tlt, capsz) {
 		bk = 1;
 	}
 	if ((bk > 0.2) && (!tilted) && (!onpausefr)) {
-		if (fase == 7) {
+		if (gameState == 7) {
 			recordust(tskd, c, mst, x, y, z, sx, sz, smag, tlt, capsz);
 		}
 		var ui = -1;
@@ -5960,7 +5993,7 @@ function gameworks() {
 	window.skyCmat = mat4.create();
 	mat4.perspective(window.skyCmat, staticFov, aspect, zNear, zFar);
 	onelec = false;
-	if (fase == 7) {
+	if (gameState == 7) {
 		if (raceStartCountdown == 0) {
 			drive();
 			setwheelspos();
@@ -6051,7 +6084,7 @@ if (countdownAccum >= 1.0) {
 			}
 		}
 	}
-	if (fase == 8) {
+	if (gameState == 8) {
 		replay();
 		setwheelspos();
 		shadoworks();
@@ -6062,7 +6095,7 @@ if (countdownAccum >= 1.0) {
 		cpanimate();
 		drawreplay()
 	}
-	if (fase == 10) {
+	if (gameState == 10) {
 		hreplay();
 		setwheelspos();
 		shadoworks();
@@ -6117,7 +6150,7 @@ if (countdownAccum >= 1.0) {
 				}
 			}
 		}
-		var kcxz = (cxz[cim] - 180 + bcxz);
+		var kcxz = (cameraFollowYaw[cim] - 180 + bcxz);
 		camxz = kcxz;
 		camx = (car[cim].x - (90 * msin(kcxz))); //80, distance the default camera angle is from the car
 		camz = (car[cim].z + (90 * mcos(kcxz))); //80
@@ -6189,8 +6222,8 @@ if (countdownAccum >= 1.0) {
 				sidn = -1;
 			}
 			camy = (car[cim].y + 10 + (160 * Math.random()));
-			camx = (car[cim].x + (40 * sidn * mcos(mxz[cim])) - (500 * msin(mxz[cim])));
-			camz = (car[cim].z + (40 * sidn * msin(mxz[cim])) + (500 * mcos(mxz[cim])));
+			camx = (car[cim].x + (40 * sidn * mcos(velocityYaw[cim])) - (500 * msin(velocityYaw[cim])));
+			camz = (car[cim].z + (40 * sidn * msin(velocityYaw[cim])) + (500 * mcos(velocityYaw[cim])));
 			td = false;
 		}
 		var ad = 0;
@@ -6294,7 +6327,7 @@ if (countdownAccum >= 1.0) {
 			bcxz = 0;
 		}
 			
-		var kcxz = (cxz[cim] - 180 + bcxz);
+		var kcxz = (cameraFollowYaw[cim] - 180 + bcxz);
 		camxz = kcxz;
 		camx = (car[cim].x - (80 * msin(kcxz)));
 		camy = (car[cim].y + 25);
@@ -6343,7 +6376,7 @@ if (countdownAccum >= 1.0) {
 			bcxz = 0;
 		}
 			
-		var kcxz = (cxz[cim] - 180 + bcxz);
+		var kcxz = (cameraFollowYaw[cim] - 180 + bcxz);
 		camxz = kcxz;
 		camx = (car[cim].x - (80 * msin(kcxz)));
 		camy = (car[cim].y + 25 + rel1);
@@ -6880,7 +6913,7 @@ function render() {
 	
 	// --- FIX: Force FOV back to normal 55 in menus! ---
 	var targetFov = window.globalFieldOfView || ((FOV * Math.PI) / 180);
-	if (typeof fase !== 'undefined' && (fase < 7 || fase > 10)) {
+	if (typeof gameState !== 'undefined' && (gameState < 7 || gameState > 10)) {
 		targetFov = (55 * Math.PI) / 180; // Menus are ALWAYS 55 degrees!
 		window.globalFieldOfView = targetFov;
 	}
@@ -6931,7 +6964,7 @@ function render() {
 	}
 	// ---------------------------------
 
-	if (fase == 7 || fase == 8 || fase == 9 || fase == 10) {
+	if (gameState == 7 || gameState == 8 || gameState == 9 || gameState == 10) {
 		// --- 1. RAYCAST SHADOW BAKE PASS ---
 		// --- 1. RAYCAST SHADOW BAKE PASS (CASCADES) ---
 		// --- 1. RAYCAST SHADOW BAKE PASS (CASCADES) ---
@@ -7119,7 +7152,7 @@ cObj.alpha = savedCarAlpha;
 		window.shadowsDirty = false;
 	}
 
-	if (fase == 2) {
+	if (gameState == 2) {
 		gl.clearColor(0.0, 0.0, 0.0, 1.0);
 		gl.clearDepth(1.0);
 		gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -7198,7 +7231,7 @@ cObj.alpha = savedCarAlpha;
 	
 
 
-	if (fase == 4) {
+	if (gameState == 4) {
 		gl.clearColor(0.0, 0.0, 0.0, 1.0);
 		gl.clearDepth(1.0);
 		gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -7302,7 +7335,7 @@ cObj.alpha = savedCarAlpha;
 		}
 	}
 
-	if ((fase == 12) && (fredo == 76)) {
+	if ((gameState == 12) && (fredo == 76)) {
 		gl.clearColor(0.0, 0.0, 0.0, 1.0);
 		gl.clearDepth(1.0);
 		gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -7590,6 +7623,8 @@ for (var i = 0; i < ncars; i++) {
 }
 function inishcars() {
 	for (var i = 0; i < ncars; i++) {
+		fixcar(i);
+		if (carobj[car[i].typ].iscar == 2) carobj[car[i].typ].iscar = 1;
 		car[i].fxAlpha = 0;
 		car[i].typ = sel[i];
 		var cRad = carobj[car[i].typ];
@@ -8775,7 +8810,7 @@ function control() {
 			}
 			var ride = false;
 			if (usebounce[c]) {
-				ride = wtouch[c];
+				ride = anyCornerGrounded[c];
 			} else {
 				ride = carIsGrounded[c];
 			}
@@ -9377,8 +9412,8 @@ function control() {
 					u[c].up = true;
 					var ad = 0;
 					var adsto = ((py(car[c].x, car[acr[c]].x, car[c].z, car[acr[c]].z) / 2) * aim[c]);
-					var acx = (car[acr[c]].x - (adsto * msin(mxz[acr[c]])));
-					var acz = (car[acr[c]].z + (adsto * mcos(mxz[acr[c]])));
+					var acx = (car[acr[c]].x - (adsto * msin(velocityYaw[acr[c]])));
+					var acz = (car[acr[c]].z + (adsto * mcos(velocityYaw[acr[c]])));
 					if ((acx - car[c].x) >= 0) {
 						ad = 180;
 					}
@@ -9501,7 +9536,7 @@ function control() {
 				}
 			} else {
 				if (trickfase[c] == 0) {
-					var upv = (((scy[c][0] + scy[c][1] + scy[c][2] + scy[c][3]) * (car[c].y + 5)) / 40);
+					var upv = (((cornerVelY[c][0] + cornerVelY[c][1] + cornerVelY[c][2] + cornerVelY[c][3]) * (car[c].y + 5)) / 40);
 					var divo = 3;
 					if (cp.stage == 15 || cp.stage == 16) {
 						divo = 10;
@@ -9657,7 +9692,7 @@ function control() {
 							}
 						}
 					}
-					if (((scy[c][0] + scy[c][1] + scy[c][2] + scy[c][3]) * 100 / (car[c].y + 5)) < -saftey[c]) {
+					if (((cornerVelY[c][0] + cornerVelY[c][1] + cornerVelY[c][2] + cornerVelY[c][3]) * 100 / (car[c].y + 5)) < -saftey[c]) {
 						onceu[c] = false;
 						onced[c] = false;
 						oncel[c] = false;
@@ -9680,7 +9715,7 @@ function control() {
 						}
 						swat[c] = 1;
 					}
-					if (wtouch[c]) {
+					if (anyCornerGrounded[c]) {
 						if (swat[c] == 1) {
 							swat[c] = 2;
 						}
@@ -9857,22 +9892,22 @@ function control() {
 	}
 }
 var drag = 0.05;
-var mxz = [], cxz = [];
+var velocityYaw = [], cameraFollowYaw = [];
 var dominate = [];
 var caught = [];
 var pzy = [], pxy = [];
 var speed = [];
-var forca = [];
-var scy = [];
-var scz = [];
-var scx = [];
+var spinTorqueFactor = [];
+var cornerVelY = [];
+var cornerVelZ = [];
+var cornerVelX = [];
 var carIsGrounded = [];
-var wtouch = [];
+var anyCornerGrounded = [];
 var cntouch = [];
 var capsized = [];
-var txz = [], fxz = [], pmlt = [], nmlt = [], dcnt = [];
-var skid = [];
-var pushed = [], gtouch = [], pl = [], pr = [], pd = [], pu = [];
+var txz = [], fxz = [], yawSpinSignA = [], yawSpinSignB = [], dcnt = [];
+var skidState = [];
+var pushed = [], onFlatGround = [], pl = [], pr = [], pd = [], pu = [];
 var actl = [], actr = [], actu = [], actd = [];
 var loop = [];
 var ucomp = [], dcomp = [], lcomp = [], rcomp = [];
@@ -9908,8 +9943,8 @@ var nofocus = [];
 var lonorm = [];
 function inishmad() {
 	for (var c = 0; c < ncars; c++) {
-		mxz[c] = 0;
-		cxz[c] = 0;
+		velocityYaw[c] = 0;
+		cameraFollowYaw[c] = 0;
 		dominate[c] = [];
 		caught[c] = [];
 		for (var i = 0; i < ncars; i++) {
@@ -9919,27 +9954,27 @@ function inishmad() {
 		pzy[c] = 0;
 		pxy[c] = 0;
 		speed[c] = 0;
-		scy[c] = [];
-		scx[c] = [];
-		scz[c] = [];
+		cornerVelY[c] = [];
+		cornerVelX[c] = [];
+		cornerVelZ[c] = [];
 		for (var i = 0; i < 4; i++) {
-			scy[c][i] = 0;
-			scx[c][i] = 0;
-			scz[c][i] = 0;
+			cornerVelY[c][i] = 0;
+			cornerVelX[c][i] = 0;
+			cornerVelZ[c][i] = 0;
 		}
-		forca[c] = (((Math.sqrt((car[c].keyz[0] * car[c].keyz[0]) + (car[c].keyx[0] * car[c].keyx[0])) + Math.sqrt((car[c].keyz[1] * car[c].keyz[1]) + (car[c].keyx[1] * car[c].keyx[1])) + Math.sqrt((car[c].keyz[2] * car[c].keyz[2]) + (car[c].keyx[2] * car[c].keyx[2])) + Math.sqrt((car[c].keyz[3] * car[c].keyz[3]) + (car[c].keyx[3] * car[c].keyx[3]))) / 1000) * (carDefinition.bounce[car[c].typ] - 0.3));
+		spinTorqueFactor[c] = (((Math.sqrt((car[c].keyz[0] * car[c].keyz[0]) + (car[c].keyx[0] * car[c].keyx[0])) + Math.sqrt((car[c].keyz[1] * car[c].keyz[1]) + (car[c].keyx[1] * car[c].keyx[1])) + Math.sqrt((car[c].keyz[2] * car[c].keyz[2]) + (car[c].keyx[2] * car[c].keyx[2])) + Math.sqrt((car[c].keyz[3] * car[c].keyz[3]) + (car[c].keyx[3] * car[c].keyx[3]))) / 1000) * (carDefinition.bounce[car[c].typ] - 0.3));
 		carIsGrounded[c] = true;
-		wtouch[c] = true;
+		anyCornerGrounded[c] = true;
 		cntouch[c] = 0;
 		capsized[c] = false;
 		txz[c] = 0;
 		fxz[c] = 0;
-		pmlt[c] = 1;
-		nmlt[c] = 1;
+		yawSpinSignA[c] = 1;
+		yawSpinSignB[c] = 1;
 		dcnt[c] = 0;
-		skid[c] = 0;
+		skidState[c] = 0;
 		pushed[c] = false;
-		gtouch[c] = false;
+		onFlatGround[c] = false;
 		pl[c] = false;
 		pr[c] = false;
 		pd[c] = false;
@@ -10020,7 +10055,7 @@ function drive() {
 	}
 	if (onautocorrect) {
 		if (capsized[0]) {
-			if (wtouch[0]) {
+			if (anyCornerGrounded[0]) {
 				if (flipont) {
 					pxy[0] += 180;
 					flipont = false;
@@ -10082,7 +10117,7 @@ function drive() {
 		if (carIsGrounded[c]) {
 			loop[c] = 0;
 		}
-		if (wtouch[c]) {
+		if (anyCornerGrounded[c]) {
 			if (loop[c] == 2 || loop[c] == -1) {
 				loop[c] = -1;
 				if (u[c].left) {
@@ -10104,7 +10139,7 @@ function drive() {
 			rcomp[c] = 0;
 		}
 		if (c == 0) { //setting this to 99 seems to fix stunting even more?? needs further testing
-			if (!wtouch[c]) {
+			if (!anyCornerGrounded[c]) {
 				if (u[c].up) {
 					if (!actu[c]) {
 						if (loop[c] == 0) {
@@ -10150,7 +10185,7 @@ function drive() {
 		}
 		if (u[c].handb) {
 			if (!pushed[c]) {
-				if (!wtouch[c]) {
+				if (!anyCornerGrounded[c]) {
 					if (loop[c] == 0) {
 						loop[c] = 1;
 						actl[c] = false;
@@ -10159,7 +10194,7 @@ function drive() {
 						actd[c] = false;
 					}
 				} else {
-					if (gtouch[c]) {
+					if (onFlatGround[c]) {
 						pushed[c] = true;
 					}
 				}
@@ -10168,9 +10203,9 @@ function drive() {
 			pushed[c] = false;
 		}
 		if (loop[0] == 1) {
-			var avay = ((scy[c][0] + scy[c][1] + scy[c][2] + scy[c][3]) / 4);
+			var avay = ((cornerVelY[c][0] + cornerVelY[c][1] + cornerVelY[c][2] + cornerVelY[c][3]) / 4);
 			for (var i = 0; i < 4; i++) {
-				scy[c][i] = avay;
+				cornerVelY[c][i] = avay;
 			}
 			loop[c] = 2;
 		}
@@ -10182,7 +10217,7 @@ function drive() {
 						if  ((!actu[c]) || (requireHandbrakeForStunts)) {
 							if (u[c].up) {
 								if (ucomp[c] == 0) {
-									ucomp[c] = (10 + (((-scy[c][0] * 10) + 50) / 20));
+									ucomp[c] = (10 + (((-cornerVelY[c][0] * 10) + 50) / 20));
 									if (ucomp[c] < 5) {
 										ucomp[c] = 5;
 									}
@@ -10207,7 +10242,7 @@ function drive() {
 						if  ((!actd[c]) || (requireHandbrakeForStunts)) {
 							if (u[c].down) {
 								if (dcomp[c] == 0) {
-									dcomp[c] = (10 + (((-scy[c][0] * 10) + 50) / 20));
+									dcomp[c] = (10 + (((-cornerVelY[c][0] * 10) + 50) / 20));
 									if (dcomp[c] < 5) {
 										dcomp[c] = 5;
 									}
@@ -10272,8 +10307,8 @@ function drive() {
 						flyingCars = true;
 						if  ((!actu[c]) || (requireHandbrakeForStunts)) {
 							handBrakeStunt[c] = true; //this is so if the handbrake is released, your car doesnt just freeze
-							gtouch[c] = true;
-							wtouch[c] = true;
+							onFlatGround[c] = true;
+							anyCornerGrounded[c] = true;
 							carIsGrounded[c] = true;
 							capsized[c] = true;
 							
@@ -10547,7 +10582,7 @@ function drive() {
 		if (speed[c] < 0) {
 			divt = -divt;
 		}
-		if (wtouch[c]) {
+		if (anyCornerGrounded[c]) {
 			if (!capsized[c]) {
 				if (!u[c].handb) {
 					fxz[c] = ((car[c].wxz / (divt * 3)) * physicsMultiplier);
@@ -10556,29 +10591,29 @@ function drive() {
 				}
 				car[c].xz += ((car[c].wxz / divt) * physicsMultiplier);
 			}
-			wtouch[c] = false;
-			gtouch[c] = false;
+			anyCornerGrounded[c] = false;
+			onFlatGround[c] = false;
 		} else {
 			car[c].xz += fxz[c];
 		}
 		if ((speed[c] > 3) || (speed[c] < -7) || (flyingCars)) {
-			while (Math.abs(mxz[c] - cxz[c]) > 180) {
-				if (cxz[c] > mxz[c]) {
-					cxz[c] -= 360;
+			while (Math.abs(velocityYaw[c] - cameraFollowYaw[c]) > 180) {
+				if (cameraFollowYaw[c] > velocityYaw[c]) {
+					cameraFollowYaw[c] -= 360;
 				} else {
-					if (cxz[c] < mxz[c]) {
-						cxz[c] += 360;
+					if (cameraFollowYaw[c] < velocityYaw[c]) {
+						cameraFollowYaw[c] += 360;
 					}
 				}
 			}
-			if (Math.abs(mxz[c] - cxz[c]) < 30) {
-				cxz[c] += ((mxz[c] - cxz[c]) / 4) * tpsScale;
+			if (Math.abs(velocityYaw[c] - cameraFollowYaw[c]) < 30) {
+				cameraFollowYaw[c] += ((velocityYaw[c] - cameraFollowYaw[c]) / 4) * tpsScale;
 			} else {
-				if (cxz[c] > mxz[c]) {
-					cxz[c] -= (10 * physicsMultiplier);
+				if (cameraFollowYaw[c] > velocityYaw[c]) {
+					cameraFollowYaw[c] -= (10 * physicsMultiplier);
 				}
-				if (cxz[c] < mxz[c]) {
-					cxz[c] += (10 * physicsMultiplier);
+				if (cameraFollowYaw[c] < velocityYaw[c]) {
+					cameraFollowYaw[c] += (10 * physicsMultiplier);
 				}
 			}
 		}
@@ -10589,7 +10624,7 @@ function drive() {
 			kx[i] = (car[c].keyx[i] + car[c].x);
 			ky[i] = (keyy + car[c].y);
 			kz[i] = (car[c].z + car[c].keyz[i]);
-			scy[c][i] -= (gravity * physicsMultiplier); //gravity!! 
+			cornerVelY[c][i] -= (gravity * physicsMultiplier); //gravity!! 
 		}
 		rotate(kx, ky, car[c].x, car[c].y, pxy[c], 4);
 		rotate(ky, kz, car[c].y, car[c].z, pzy[c], 4);
@@ -10601,28 +10636,28 @@ function drive() {
 		
 		var wastouch = false;
 		var arch = 0;
-		var avnx = ((scx[c][0] + scx[c][1] + scx[c][2] + scx[c][3]) / 4);
-		var avnz = ((scz[c][0] + scz[c][1] + scz[c][2] + scz[c][3]) / 4);
+		var avnx = ((cornerVelX[c][0] + cornerVelX[c][1] + cornerVelX[c][2] + cornerVelX[c][3]) / 4);
+		var avnz = ((cornerVelZ[c][0] + cornerVelZ[c][1] + cornerVelZ[c][2] + cornerVelZ[c][3]) / 4);
 		for (var i = 0; i < 4; i++) {
-			if ((scx[c][i] - avnx) > 20) {
-				scx[c][i] = (20 + avnx);
+			if ((cornerVelX[c][i] - avnx) > 20) {
+				cornerVelX[c][i] = (20 + avnx);
 			}
-			if ((scx[c][i] - avnx) < -20) {
-				scx[c][i] = (avnx - 20);
+			if ((cornerVelX[c][i] - avnx) < -20) {
+				cornerVelX[c][i] = (avnx - 20);
 			}
-			if ((scz[c][i] - avnz) > 20) {
-				scz[c][i] = (20 + avnz);
+			if ((cornerVelZ[c][i] - avnz) > 20) {
+				cornerVelZ[c][i] = (20 + avnz);
 			}
-			if ((scz[c][i] - avnz) < -20) {
-				scz[c][i] = (avnz - 20);
+			if ((cornerVelZ[c][i] - avnz) < -20) {
+				cornerVelZ[c][i] = (avnz - 20);
 			}
 		}
 		for (var i = 0; i < 4; i++) {
-			ky[i] += (scy[c][i] * physicsMultiplier);
-			kx[i] += (((scx[c][0] + scx[c][1] + scx[c][2] + scx[c][3]) / 4) * physicsMultiplier);
-			kz[i] += (((scz[c][0] + scz[c][1] + scz[c][2] + scz[c][3]) / 4) * physicsMultiplier);
+			ky[i] += (cornerVelY[c][i] * physicsMultiplier);
+			kx[i] += (((cornerVelX[c][0] + cornerVelX[c][1] + cornerVelX[c][2] + cornerVelX[c][3]) / 4) * physicsMultiplier);
+			kz[i] += (((cornerVelZ[c][0] + cornerVelZ[c][1] + cornerVelZ[c][2] + cornerVelZ[c][3]) / 4) * physicsMultiplier);
 		}
-		var tskd = 1;
+		var surfaceType = 1;
 		var ontsprk = false;
 		for (var o = 0; o < nb; o++) {
 			if (build[obo[o].typ].skid != -1) {
@@ -10650,7 +10685,7 @@ function drive() {
 					}
 				}
 				if (intr == 2) {
-					tskd = build[obo[o].typ].skid;
+					surfaceType = build[obo[o].typ].skid;
 					ontsprk = true;
 				}
 			}
@@ -10663,19 +10698,19 @@ function drive() {
 				ugrip -= (turnDelta * 4);
 			}
 			if (ugrip < carDefinition.grip[cn]) {
-				if (skid[c] != 2) {
-					skid[c] = 1;
+				if (skidState[c] != 2) {
+					skidState[c] = 1;
 				}
 				speed[c] -= ((speed[c] / 100) * physicsMultiplier);
 			} else {
-				if (skid[c] == 1) {
-					skid[c] = 2;
+				if (skidState[c] == 1) {
+					skidState[c] = 2;
 				}
 			}
-			if (tskd == 1) {
+			if (surfaceType == 1) {
 				ugrip *= 0.75;
 			}
-			if (tskd == 2) {
+			if (surfaceType == 2) {
 				ugrip *= 0.55;
 			}
 			var motorx =  - (speed[c] * msin(car[c].xz) * mcos(pzy[c]));
@@ -10714,32 +10749,32 @@ function drive() {
 			var avcx = 0,
 			avcz = 0;
 			for (var i = 0; i < 4; i++) {
-				if (Math.abs(scx[c][i] - motorx) > (ugrip * physicsMultiplier)) {
-					if (scx[c][i] < motorx) {
-						scx[c][i] += (ugrip * physicsMultiplier);
+				if (Math.abs(cornerVelX[c][i] - motorx) > (ugrip * physicsMultiplier)) {
+					if (cornerVelX[c][i] < motorx) {
+						cornerVelX[c][i] += (ugrip * physicsMultiplier);
 					} else {
-						scx[c][i] -= (ugrip * physicsMultiplier);
+						cornerVelX[c][i] -= (ugrip * physicsMultiplier);
 					}
 				} else {
-					scx[c][i] = motorx;
+					cornerVelX[c][i] = motorx;
 				}
-				if (Math.abs(scz[c][i] - motorz) > (ugrip * physicsMultiplier)) {
-					if (scz[c][i] < motorz) {
-						scz[c][i] += (ugrip * physicsMultiplier);
+				if (Math.abs(cornerVelZ[c][i] - motorz) > (ugrip * physicsMultiplier)) {
+					if (cornerVelZ[c][i] < motorz) {
+						cornerVelZ[c][i] += (ugrip * physicsMultiplier);
 					} else {
-						scz[c][i] -= (ugrip * physicsMultiplier);
+						cornerVelZ[c][i] -= (ugrip * physicsMultiplier);
 					}
 				} else {
-					scz[c][i] = motorz;
+					cornerVelZ[c][i] = motorz;
 				}
-				if (Math.abs(scy[c][i] - motory) > (ugrip * physicsMultiplier)) {
-					if (scy[c][i] < motory) {
-						scy[c][i] += (ugrip * physicsMultiplier);
+				if (Math.abs(cornerVelY[c][i] - motory) > (ugrip * physicsMultiplier)) {
+					if (cornerVelY[c][i] < motory) {
+						cornerVelY[c][i] += (ugrip * physicsMultiplier);
 					} else {
-						scy[c][i] -= (ugrip * physicsMultiplier);
+						cornerVelY[c][i] -= (ugrip * physicsMultiplier);
 					}
 				} else {
-					scy[c][i] = motory;
+					cornerVelY[c][i] = motory;
 				}
 				if (frgm >= physicsMultiplier) {
 					if (ugrip < carDefinition.grip[cn]) {
@@ -10752,24 +10787,24 @@ function drive() {
 						}
 						if ((dcnt[c] > (40 * ugrip / carDefinition.grip[cn])) || (capsized[c])) {
 							var mag = 1;
-							if (tskd != 0) {
+							if (surfaceType != 0) {
 								mag = 1.2;
 							}
 							if (Math.random() > 0.65) {
-								dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (mag * carDefinition.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
+								dustup(surfaceType, c, i, kx[i], ky[i], kz[i], cornerVelX[c][i], cornerVelZ[c][i], (mag * carDefinition.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
 								if ((c == 0) && (!capsized[c])) { //capsized noskid
-									skidsnd(tskd, ontsprk, Math.sqrt((scx[c][i] * scx[c][i]) + (scz[c][i] * scz[c][i])));
+									skidsnd(surfaceType, ontsprk, Math.sqrt((cornerVelX[c][i] * cornerVelX[c][i]) + (cornerVelZ[c][i] * cornerVelZ[c][i])));
 								}
 							}
 						} else {
-							if (tskd == 1) {
+							if (surfaceType == 1) {
 								if (Math.random() > 0.8) {
-									dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (1.1 * carDefinition.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
+									dustup(surfaceType, c, i, kx[i], ky[i], kz[i], cornerVelX[c][i], cornerVelZ[c][i], (1.1 * carDefinition.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
 								}
 							}
-							if (tskd == 2) {
+							if (surfaceType == 2) {
 								if (Math.random() > 0.6) {
-									dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (1.15 * carDefinition.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
+									dustup(surfaceType, c, i, kx[i], ky[i], kz[i], cornerVelX[c][i], cornerVelZ[c][i], (1.15 * carDefinition.simag[cn]), tilt[c], ((capsized[c]) && (carIsGrounded[c])));
 								}
 							}
 						}
@@ -10782,8 +10817,8 @@ function drive() {
 						}
 					}
 				}
-				avcx += scx[c][i];
-				avcz += scz[c][i];
+				avcx += cornerVelX[c][i];
+				avcz += cornerVelZ[c][i];
 			}
 			txz[c] = car[c].xz;
 			if (avcx > 0) {
@@ -10796,27 +10831,27 @@ function drive() {
 			} else {
 				arch = 0;
 			}
-			mxz[c] = ((Math.acos(arch) / 0.017453292519943295) * mlt);
-			if (skid[c] == 2) {
+			velocityYaw[c] = ((Math.acos(arch) / 0.017453292519943295) * mlt);
+			if (skidState[c] == 2) {
 				if (!capsized[c]) {
 					avcx = (avcx / 4);
 					avcz = (avcz / 4);
 					if (doublinv) {
-						speed[c] =  - (Math.sqrt((avcx * avcx) + (avcz * avcz)) * mcos(mxz[c] - car[c].xz));
+						speed[c] =  - (Math.sqrt((avcx * avcx) + (avcz * avcz)) * mcos(velocityYaw[c] - car[c].xz));
 					} else {
-						speed[c] = (Math.sqrt((avcx * avcx) + (avcz * avcz)) * mcos(mxz[c] - car[c].xz));
+						speed[c] = (Math.sqrt((avcx * avcx) + (avcz * avcz)) * mcos(velocityYaw[c] - car[c].xz));
 					}
 				}
-				skid[c] = 0;
+				skidState[c] = 0;
 			}
 			if ((capsized[c]) && (avcx == 0) && (avcz == 0)) {
-				tskd = 0;
+				surfaceType = 0;
 			}
 			carIsGrounded[c] = false;
 			wastouch = true;
 		} else {
-			if (skid[c] != 2) {
-				skid[c] = 2;
+			if (skidState[c] != 2) {
+				skidState[c] = 2;
 			}
 		}
 		var ntr = 0;
@@ -10827,20 +10862,20 @@ function drive() {
 			sprkon[i] = 0;
 			if (ky[i] < -gndEps) { //touching ground level!
 				ntr++;
-				wtouch[c] = true;
-				gtouch[c] = true;
+				anyCornerGrounded[c] = true;
+				onFlatGround[c] = true;
 				if (!wastouch) {
-					if (scy[c][i] != -0.7) {
-						var mag = (scy[c][i] / 33.33);
+					if (cornerVelY[c][i] != -0.7) {
+						var mag = (cornerVelY[c][i] / 33.33);
 						if (mag > 0.3) {
 							mag = 0.3;
 						}
-						if (tskd == 0) {
+						if (surfaceType == 0) {
 							mag += 1.1;
 						} else {
 							mag += 1.2;
 						}
-						dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (mag * carDefinition.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
+						dustup(surfaceType, c, i, kx[i], ky[i], kz[i], cornerVelX[c][i], cornerVelZ[c][i], (mag * carDefinition.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
 					}
 				}
 				ky[i] = 0; //ground level!
@@ -10853,16 +10888,16 @@ function drive() {
 				if (bmac < 1.1) {
 					bmac = 1.1;
 				}
-				regn(2, i, Math.abs((scy[c][i] * bmac)), c);
-				if (scy[c][i] < 0) {
-					if (Math.abs(scy[c][i]) <= (gravity * physicsMultiplier * 1.5)) {
-						scy[c][i] = 0;
+				regn(2, i, Math.abs((cornerVelY[c][i] * bmac)), c);
+				if (cornerVelY[c][i] < 0) {
+					if (Math.abs(cornerVelY[c][i]) <= (gravity * physicsMultiplier * 1.5)) {
+						cornerVelY[c][i] = 0;
 					} else {
-						scy[c][i] += Math.abs((scy[c][i] * bmac));
+						cornerVelY[c][i] += Math.abs((cornerVelY[c][i] * bmac));
 					}
 				}
 				if (capsized[c]) {
-					if ((ontsprk) && (tskd == 0 || tskd == 1)) {
+					if ((ontsprk) && (surfaceType == 0 || surfaceType == 1)) {
 						sprkon[i] = 1;
 					} else {
 						sprkon[i] = 2;
@@ -10938,7 +10973,7 @@ function drive() {
 								var crx = (kx[k] - rad.x);
 								var cry = ((ky[k] + 7) - rad.y);
 								var crz = (kz[k] - rad.z);
-								if ((Math.abs(normy) < rad.walarc) && (!cancelbnd)) {
+								if ((Math.abs(normy) < rad.wallNormalThreshold) && (!cancelbnd)) {
 									var bncbth = false;
 									if (!rad.interact) {
 										if (obo[o].typ != 39) {
@@ -11027,7 +11062,7 @@ function drive() {
 												fct = 0;
 											}
 											var colz = ((lz + rad.z) + ((tz - lz) * fct));
-											if ((obo[o].bnd[0] != 1) && (normz > 0) && (kz[k] < (colz + zboundr)) && (kz[k] > (colz + zboundr - rad.bndmax)) && (scz[c][k] <= 1.2 || bncbth)) {
+											if ((obo[o].bnd[0] != 1) && (normz > 0) && (kz[k] < (colz + zboundr)) && (kz[k] > (colz + zboundr - rad.wallDepthTolerance)) && (cornerVelZ[c][k] <= 1.2 || bncbth)) {
 												for (var j = 0; j < 4; j++) {
 													if (k != j) {
 														if (kz[j] >= (colz + zboundr)) {
@@ -11039,9 +11074,9 @@ function drive() {
 												if (frgm >= physicsMultiplier) {
 													crank[c][k]++;
 													if (crank[c][k] > 2) {
-														sprks(cn, kx[k], ky[k], (kz[k] - zboundr), scx[c][k], scy[c][k], scz[c][k], 2);
+														sprks(cn, kx[k], ky[k], (kz[k] - zboundr), cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k], 2);
 														if (c == 0) {
-															scrapesnd(scx[c][k], scy[c][k], scz[c][k]);
+															scrapesnd(cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k]);
 														}
 													}
 												}
@@ -11057,18 +11092,18 @@ function drive() {
 												if (bmac < 1.1) {
 													bmac = 1.1;
 												}
-												regn(1, k, Math.abs((scz[c][k] * bmac * rad.dam)), c);
-												if (scz[c][k] <= 0) {
-													scz[c][k] += Math.abs((scz[c][k] * bmac));
+												regn(1, k, Math.abs((cornerVelZ[c][k] * bmac * rad.dam)), c);
+												if (cornerVelZ[c][k] <= 0) {
+													cornerVelZ[c][k] += Math.abs((cornerVelZ[c][k] * bmac));
 												}
-												skid[c] = 2;
+												skidState[c] = 2;
 												spinlocate = true;
 												uwall[c] = true;
 												if ((obo[o].typ != 35) && (obo[o].typ != 36) && (obo[o].typ != 39 || cp.stage == 13) && (obo[o].typ != 20 || cp.stage != 14) && (obo[o].typ != 1 || cp.stage != 16)) {
 													wall[c] = o;
 												}
 											}
-											if ((obo[o].bnd[1] != 1) && (normz < 0) && (kz[k] > (colz - zboundr)) && (kz[k] < (colz - zboundr + rad.bndmax)) && (scz[c][k] >= -1.2 || bncbth)) {
+											if ((obo[o].bnd[1] != 1) && (normz < 0) && (kz[k] > (colz - zboundr)) && (kz[k] < (colz - zboundr + rad.wallDepthTolerance)) && (cornerVelZ[c][k] >= -1.2 || bncbth)) {
 												for (var j = 0; j < 4; j++) {
 													if (k != j) {
 														if (kz[j] <= (colz - zboundr)) {
@@ -11080,9 +11115,9 @@ function drive() {
 												if (frgm >= physicsMultiplier) {
 													crank[c][k]++;
 													if (crank[c][k] > 2) {
-														sprks(cn, kx[k], ky[k], (kz[k] + zboundr), scx[c][k], scy[c][k], scz[c][k], 2);
+														sprks(cn, kx[k], ky[k], (kz[k] + zboundr), cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k], 2);
 														if (c == 0) {
-															scrapesnd(scx[c][k], scy[c][k], scz[c][k]);
+															scrapesnd(cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k]);
 														}
 													}
 												}
@@ -11098,11 +11133,11 @@ function drive() {
 												if (bmac < 1.1) {
 													bmac = 1.1;
 												}
-												regn(1, k, -Math.abs((scz[c][k] * bmac * rad.dam)), c);
-												if (scz[c][k] >= 0) {
-													scz[c][k] -= Math.abs((scz[c][k] * bmac));
+												regn(1, k, -Math.abs((cornerVelZ[c][k] * bmac * rad.dam)), c);
+												if (cornerVelZ[c][k] >= 0) {
+													cornerVelZ[c][k] -= Math.abs((cornerVelZ[c][k] * bmac));
 												}
-												skid[c] = 2;
+												skidState[c] = 2;
 												spinlocate = true;
 												uwall[c] = true;
 												if ((obo[o].typ != 35) && (obo[o].typ != 36) && (obo[o].typ != 39 || cp.stage == 13) && (obo[o].typ != 20 || cp.stage != 14) && (obo[o].typ != 1 || cp.stage != 16)) {
@@ -11137,7 +11172,7 @@ function drive() {
 												fct = 0;
 											}
 											var colx = ((lx + rad.x) + ((tx - lx) * fct));
-											if ((obo[o].bnd[2] != 1) && (normx > 0) && (kx[k] < (colx + xboundr)) && (kx[k] > (colx + xboundr - rad.bndmax)) && (scx[c][k] <= 1.2 || bncbth)) {
+											if ((obo[o].bnd[2] != 1) && (normx > 0) && (kx[k] < (colx + xboundr)) && (kx[k] > (colx + xboundr - rad.wallDepthTolerance)) && (cornerVelX[c][k] <= 1.2 || bncbth)) {
 												for (var j = 0; j < 4; j++) {
 													if (k != j) {
 														if (kx[j] >= (colx + xboundr)) {
@@ -11149,9 +11184,9 @@ function drive() {
 												if (frgm >= physicsMultiplier) {
 													crank[c][k]++;
 													if (crank[c][k] > 2) {
-														sprks(cn, (kx[k] - xboundr), ky[k], kz[k], scx[c][k], scy[c][k], scz[c][k], 2);
+														sprks(cn, (kx[k] - xboundr), ky[k], kz[k], cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k], 2);
 														if (c == 0) {
-															scrapesnd(scx[c][k], scy[c][k], scz[c][k]);
+															scrapesnd(cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k]);
 														}
 													}
 												}
@@ -11167,18 +11202,18 @@ function drive() {
 												if (bmac < 1.1) {
 													bmac = 1.1;
 												}
-												regn(0, k, Math.abs((scx[c][k] * bmac * rad.dam)), c);
-												if (scx[c][k] <= 0) {
-													scx[c][k] += Math.abs((scx[c][k] * bmac));
+												regn(0, k, Math.abs((cornerVelX[c][k] * bmac * rad.dam)), c);
+												if (cornerVelX[c][k] <= 0) {
+													cornerVelX[c][k] += Math.abs((cornerVelX[c][k] * bmac));
 												}
-												skid[c] = 2;
+												skidState[c] = 2;
 												spinlocate = true;
 												uwall[c] = true;
 												if ((obo[o].typ != 35) && (obo[o].typ != 36) && (obo[o].typ != 39 || cp.stage == 13) && (obo[o].typ != 1 || cp.stage != 16)) {
 													wall[c] = o;
 												}
 											}
-											if ((obo[o].bnd[3] != 1) && (normx < 0) && (kx[k] > (colx - xboundr)) && (kx[k] < (colx - xboundr + rad.bndmax)) && (scx[c][k] >= -1.2 || bncbth)) {
+											if ((obo[o].bnd[3] != 1) && (normx < 0) && (kx[k] > (colx - xboundr)) && (kx[k] < (colx - xboundr + rad.wallDepthTolerance)) && (cornerVelX[c][k] >= -1.2 || bncbth)) {
 												for (var j = 0; j < 4; j++) {
 													if (k != j) {
 														if (kx[j] <= (colx - xboundr)) {
@@ -11190,9 +11225,9 @@ function drive() {
 												if (frgm >= physicsMultiplier) {
 													crank[c][k]++;
 													if (crank[c][k] > 2) {
-														sprks(cn, (kx[k] + xboundr), ky[k], kz[k], scx[c][k], scy[c][k], scz[c][k], 2);
+														sprks(cn, (kx[k] + xboundr), ky[k], kz[k], cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k], 2);
 														if (c == 0) {
-															scrapesnd(scx[c][k], scy[c][k], scz[c][k]);
+															scrapesnd(cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k]);
 														}
 													}
 												}
@@ -11208,11 +11243,11 @@ function drive() {
 												if (bmac < 1.1) {
 													bmac = 1.1;
 												}
-												regn(0, k, -Math.abs((scx[c][k] * bmac * rad.dam)), c);
-												if (scx[c][k] >= 0) {
-													scx[c][k] -= Math.abs((scx[c][k] * bmac));
+												regn(0, k, -Math.abs((cornerVelX[c][k] * bmac * rad.dam)), c);
+												if (cornerVelX[c][k] >= 0) {
+													cornerVelX[c][k] -= Math.abs((cornerVelX[c][k] * bmac));
 												}
-												skid[c] = 2;
+												skidState[c] = 2;
 												spinlocate = true;
 												uwall[c] = true;
 												if ((obo[o].typ != 35) && (obo[o].typ != 36) && (obo[o].typ != 39 || cp.stage == 13) && (obo[o].typ != 1 || cp.stage != 16)) {
@@ -11255,25 +11290,25 @@ function drive() {
 										if (Math.abs(normy) == 1) {
 											if ((ky[k] < (coly - gndEps)) && (ky[k] > (coly - 20))) {
 												ntrt++;
-												wtouch[c] = true;
-												gtouch[c] = true;
+												anyCornerGrounded[c] = true;
+												onFlatGround[c] = true;
 												if (!wastouch) {
-													if (scy[c][k] != -0.7) {
-														var mag = (scy[c][k] / 33.33);
+													if (cornerVelY[c][k] != -0.7) {
+														var mag = (cornerVelY[c][k] / 33.33);
 														if (mag > 0.3) {
 															mag = 0.3;
 														}
-														if (tskd == 0) {
+														if (surfaceType == 0) {
 															mag += 1.1;
 														} else {
 															mag += 1.2;
 														}
-														dustup(tskd, c, k, kx[k], ky[k], kz[k], scx[c][k], scz[c][k], (mag * carDefinition.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
+														dustup(surfaceType, c, k, kx[k], ky[k], kz[k], cornerVelX[c][k], cornerVelZ[c][k], (mag * carDefinition.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
 													}
 												}
 												ky[k] = coly;
 												if (capsized[c]) {
-													if ((ontsprk) && (tskd == 0 || tskd == 1)) {
+													if ((ontsprk) && (surfaceType == 0 || surfaceType == 1)) {
 														sprkon[k] = 1;
 													} else {
 														sprkon[k] = 2;
@@ -11288,12 +11323,12 @@ function drive() {
 												if (bmac < 1.1) {
 													bmac = 1.1;
 												}
-												regn(2, k, Math.abs((scy[c][k] * bmac)), c);
-												if (scy[c][k] < 0) {
-													if (Math.abs(scy[c][k]) <= (gravity * physicsMultiplier * 1.5)) {
-													scy[c][k] = 0;
+												regn(2, k, Math.abs((cornerVelY[c][k] * bmac)), c);
+												if (cornerVelY[c][k] < 0) {
+													if (Math.abs(cornerVelY[c][k]) <= (gravity * physicsMultiplier * 1.5)) {
+													cornerVelY[c][k] = 0;
 												} else {
-													scy[c][k] += Math.abs((scy[c][k] * bmac));
+													cornerVelY[c][k] += Math.abs((cornerVelY[c][k] * bmac));
 												}
 												onorm[Math.floor(k * 0.5)] = 1;
 												}
@@ -11329,11 +11364,11 @@ function drive() {
 											if ((ky[k] < coly) && (ky[k] > (coly - 20))) {
 												var bounceramp = false;
 												if (Math.abs(normz) > Math.abs(normx)) {
-													if (((normz > 0) && (scz[c][k] < 0)) || ((normz < 0) && (scz[c][k] > 0))) {
+													if (((normz > 0) && (cornerVelZ[c][k] < 0)) || ((normz < 0) && (cornerVelZ[c][k] > 0))) {
 														bounceramp = true;
 													}
 												} else {
-													if (((normx > 0) && (scx[c][k] < 0)) || ((normx < 0) && (scx[c][k] > 0))) {
+													if (((normx > 0) && (cornerVelX[c][k] < 0)) || ((normx < 0) && (cornerVelX[c][k] > 0))) {
 														bounceramp = true;
 													}
 												}
@@ -11347,22 +11382,22 @@ function drive() {
 													if (bmac < 1.1) {
 														bmac = 1.1;
 													}
-													if (scy[c][k] < 0) {
-														scy[c][k] += Math.abs(scy[c][k] * bmac);
+													if (cornerVelY[c][k] < 0) {
+														cornerVelY[c][k] += Math.abs(cornerVelY[c][k] * bmac);
 													}
 													if (obo[o].typ == 39) {
 														for (var ka = 0; ka < 4; ka++) {
 															if (Math.abs(normz) > Math.abs(normx)) {
 																if (normz > 0) {
-																	scz[c][ka] += Math.abs(scy[c][k] * bmac * 0.4);
+																	cornerVelZ[c][ka] += Math.abs(cornerVelY[c][k] * bmac * 0.4);
 																} else {
-																	scz[c][ka] -= Math.abs(scy[c][k] * bmac * 0.4);
+																	cornerVelZ[c][ka] -= Math.abs(cornerVelY[c][k] * bmac * 0.4);
 																}
 															} else {
 																if (normx > 0) {
-																	scx[c][ka] += Math.abs(scy[c][k] * bmac * 0.4);
+																	cornerVelX[c][ka] += Math.abs(cornerVelY[c][k] * bmac * 0.4);
 																} else {
-																	scx[c][ka] -= Math.abs(scy[c][k] * bmac * 0.4);
+																	cornerVelX[c][ka] -= Math.abs(cornerVelY[c][k] * bmac * 0.4);
 																}
 															}
 														}
@@ -11374,7 +11409,7 @@ function drive() {
 													arct = 1;
 												}
 												var difco = ((coly - ky[k]) / (arct * 0.75)) * Math.pow(tpsScale, 0.3);
-												scy[c][k] += difco;
+												cornerVelY[c][k] += difco;
 												ky[k] = coly;
 												if (difco > 0) {
 													difco *= 20;
@@ -11392,24 +11427,24 @@ function drive() {
 														}
 													}
 												}
-												if (tskd == 2) {
+												if (surfaceType == 2) {
 													ntroff++;
 												} else {
 													ntron++;
 												}
-												wtouch[c] = true;
-												gtouch[c] = false;
+												anyCornerGrounded[c] = true;
+												onFlatGround[c] = false;
 												if (capsized[c]) {
-													if ((ontsprk) && (tskd == 0 || tskd == 1)) {
+													if ((ontsprk) && (surfaceType == 0 || surfaceType == 1)) {
 														sprkon[k] = 1;
 													} else {
 														sprkon[k] = 2;
 													}
 												}
 												if (!wastouch) {
-													if (tskd != 0) {
+													if (surfaceType != 0) {
 														var mag = 1.4;
-														dustup(tskd, c, i, kx[i], ky[i], kz[i], scx[c][i], scz[c][i], (mag * carDefinition.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
+														dustup(surfaceType, c, i, kx[i], ky[i], kz[i], cornerVelX[c][i], cornerVelZ[c][i], (mag * carDefinition.simag[cn]), 0, ((capsized[c]) && (carIsGrounded[c])));
 													}
 												}
 												onorm[Math.floor(k * 0.5)] = normy;
@@ -11437,7 +11472,7 @@ function drive() {
 				if (lonorm[i] != onorm[i]) {
 					if ((lonorm[i] > 0) && (onorm[i] > 0)) {
 						if (Math.abs(lonorm[i] - onorm[i]) > 0.015) {
-							bumpsnd(i, Math.sqrt((avnx * avnx) + (avnz * avnz)), tskd);
+							bumpsnd(i, Math.sqrt((avnx * avnx) + (avnz * avnz)), surfaceType);
 						}
 					}
 					lonorm[i] = onorm[i];
@@ -11454,10 +11489,10 @@ function drive() {
 			if (allsparks != 4) {
 				for (var k = 0; k < 4; k++) {
 					if (sprkon[k] == 1) {
-						sprks(cn, kx[k], ky[k], kz[k], scx[c][k], scy[c][k], scz[c][k], 1);
+						sprks(cn, kx[k], ky[k], kz[k], cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k], 1);
 					}
 					if ((c == 0) && (sprkon[k])) {
-						grndscrapesnd(sprkon[k], scx[c][k], scy[c][k], scz[c][k]);
+						grndscrapesnd(sprkon[k], cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k]);
 					}
 				}
 			} else {
@@ -11465,14 +11500,14 @@ function drive() {
 				if (k == 4) {
 					k = 0;
 				}
-				sprks(cn, ((kx[k] + car[c].x) / 2), ky[k], ((kz[k] + car[c].z) / 2), scx[c][k], scy[c][k], scz[c][k], 1);
+				sprks(cn, ((kx[k] + car[c].x) / 2), ky[k], ((kz[k] + car[c].z) / 2), cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k], 1);
 				k = Math.floor(Math.random() * 4);
 				if (k == 4) {
 					k = 0;
 				}
-				sprks(cn, ((kx[k] + car[c].x) / 2), ky[k], ((kz[k] + car[c].z) / 2), scx[c][k], scy[c][k], scz[c][k], 1);
+				sprks(cn, ((kx[k] + car[c].x) / 2), ky[k], ((kz[k] + car[c].z) / 2), cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k], 1);
 				if (c == 0) {
-					grndscrapesnd(1, scx[c][k], scy[c][k], scz[c][k]);
+					grndscrapesnd(1, cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k]);
 				}
 			}
 		}
@@ -11492,9 +11527,9 @@ function drive() {
 				if ((frgm >= physicsMultiplier) && (ky[k] < 20)) {
 					crank[c][k]++;
 					if (crank[c][k] > 2) {
-						sprks(cn, kx[k], ky[k], (kz[k] - zboundr), scx[c][k], scy[c][k], scz[c][k], 2);
+						sprks(cn, kx[k], ky[k], (kz[k] - zboundr), cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k], 2);
 						if (c == 0) {
-							scrapesnd(scx[c][k], scy[c][k], scz[c][k]);
+							scrapesnd(cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k]);
 						}
 					}
 				}
@@ -11504,9 +11539,9 @@ function drive() {
 				if (wastouch) { bmac = 0; }
 				bmac += (carDefinition.bounce[cn] - 0.2);
 				if (bmac < 1.1) { bmac = 1.1; }
-				regn(1, k, Math.abs((scz[c][k] * bmac)), c);
-				if (scz[c][k] <= 0) { scz[c][k] += Math.abs((scz[c][k] * bmac)); }
-				skid[c] = 2; spinlocate = true; wall[c] = limbo;
+				regn(1, k, Math.abs((cornerVelZ[c][k] * bmac)), c);
+				if (cornerVelZ[c][k] <= 0) { cornerVelZ[c][k] += Math.abs((cornerVelZ[c][k] * bmac)); }
+				skidState[c] = 2; spinlocate = true; wall[c] = limbo;
 			}
 			
 			if (limt !== null && (kz[k] > (limt - zboundr)) && (kz[k] < (limt - zboundr + 20))) {
@@ -11521,9 +11556,9 @@ function drive() {
 				if ((frgm >= physicsMultiplier) && (ky[k] < 20)) {
 					crank[c][k]++;
 					if (crank[c][k] > 2) {
-						sprks(cn, kx[k], ky[k], (kz[k] + zboundr), scx[c][k], scy[c][k], scz[c][k], 2);
+						sprks(cn, kx[k], ky[k], (kz[k] + zboundr), cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k], 2);
 						if (c == 0) {
-							scrapesnd(scx[c][k], scy[c][k], scz[c][k]);
+							scrapesnd(cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k]);
 						}
 					}
 				}
@@ -11533,9 +11568,9 @@ function drive() {
 				if (wastouch) { bmac = 0; }
 				bmac += (carDefinition.bounce[cn] - 0.2);
 				if (bmac < 1.1) { bmac = 1.1; }
-				regn(1, k, -Math.abs((scz[c][k] * bmac)), c);
-				if (scz[c][k] >= 0) { scz[c][k] -= Math.abs((scz[c][k] * bmac)); }
-				skid[c] = 2; spinlocate = true; wall[c] = limto;
+				regn(1, k, -Math.abs((cornerVelZ[c][k] * bmac)), c);
+				if (cornerVelZ[c][k] >= 0) { cornerVelZ[c][k] -= Math.abs((cornerVelZ[c][k] * bmac)); }
+				skidState[c] = 2; spinlocate = true; wall[c] = limto;
 			}
 			
 			if (limr !== null && (kx[k] < (limr + xboundr)) && (kx[k] > (limr + xboundr - 20))) {
@@ -11550,9 +11585,9 @@ function drive() {
 				if ((frgm >= physicsMultiplier) && (ky[k] < 20)) {
 					crank[c][k]++;
 					if (crank[c][k] > 2) {
-						sprks(cn, (kx[k] - xboundr), ky[k], kz[k], scx[c][k], scy[c][k], scz[c][k], 2);
+						sprks(cn, (kx[k] - xboundr), ky[k], kz[k], cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k], 2);
 						if (c == 0) {
-							scrapesnd(scx[c][k], scy[c][k], scz[c][k]);
+							scrapesnd(cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k]);
 						}
 					}
 				}
@@ -11562,9 +11597,9 @@ function drive() {
 				if (wastouch) { bmac = 0; }
 				bmac += (carDefinition.bounce[cn] - 0.2);
 				if (bmac < 1.1) { bmac = 1.1; }
-				regn(0, k, Math.abs((scx[c][k] * bmac)), c);
-				if (scx[c][k] <= 0) { scx[c][k] += Math.abs((scx[c][k] * bmac)); }
-				skid[c] = 2; spinlocate = true; wall[c] = limro;
+				regn(0, k, Math.abs((cornerVelX[c][k] * bmac)), c);
+				if (cornerVelX[c][k] <= 0) { cornerVelX[c][k] += Math.abs((cornerVelX[c][k] * bmac)); }
+				skidState[c] = 2; spinlocate = true; wall[c] = limro;
 			}
 			
 			if (liml !== null && (kx[k] > (liml - xboundr)) && (kx[k] < (liml - xboundr + 20))) {
@@ -11579,9 +11614,9 @@ function drive() {
 				if ((frgm >= physicsMultiplier) && (ky[k] < 20)) {
 					crank[c][k]++;
 					if (crank[c][k] > 2) {
-						sprks(cn, (kx[k] + xboundr), ky[k], kz[k], scx[c][k], scy[c][k], scz[c][k], 2);
+						sprks(cn, (kx[k] + xboundr), ky[k], kz[k], cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k], 2);
 						if (c == 0) {
-							scrapesnd(scx[c][k], scy[c][k], scz[c][k]);
+							scrapesnd(cornerVelX[c][k], cornerVelY[c][k], cornerVelZ[c][k]);
 						}
 					}
 				}
@@ -11591,9 +11626,9 @@ function drive() {
 				if (wastouch) { bmac = 0; }
 				bmac += (carDefinition.bounce[cn] - 0.2);
 				if (bmac < 1.1) { bmac = 1.1; }
-				regn(0, k, -Math.abs((scx[c][k] * bmac)), c);
-				if (scx[c][k] >= 0) { scx[c][k] -= Math.abs((scx[c][k] * bmac)); }
-				skid[c] = 2; spinlocate = true; wall[c] = limlo;
+				regn(0, k, -Math.abs((cornerVelX[c][k] * bmac)), c);
+				if (cornerVelX[c][k] >= 0) { cornerVelX[c][k] -= Math.abs((cornerVelX[c][k] * bmac)); }
+				skidState[c] = 2; spinlocate = true; wall[c] = limlo;
 			}
 		}
 		// ----------------------------------------------------
@@ -11608,7 +11643,7 @@ function drive() {
 		var nzy = 0, nzyr = 0, nxy = 0, nxyr = 0;
 
 		// --- Hybrid Surface Physics Engine ---
-		if (scy[c][0] != scy[c][1] || scy[c][0] != scy[c][2] || scy[c][0] != scy[c][3]) {
+		if (cornerVelY[c][0] != cornerVelY[c][1] || cornerVelY[c][0] != cornerVelY[c][2] || cornerVelY[c][0] != cornerVelY[c][3]) {
 			
 			// --- 1. PRE-CALCULATE TERRAIN NORMAL ---
 			var v1x = kx[1] - kx[0], v1y = ky[1] - ky[0], v1z = kz[1] - kz[0];
@@ -11687,7 +11722,7 @@ function drive() {
 				var targetPzy = useFirst ? z1 : z2;
 
 				// [NEW] Tip-over logic: Prevents balancing indefinitely on nose/tail
-				if (wtouch[c] && Math.abs(mcos(pxy[c])) > 0.5) {
+				if (anyCornerGrounded[c] && Math.abs(mcos(pxy[c])) > 0.5) {
 					var z = targetPzy;
 					while (z > 180) z -= 360;
 					while (z <= -180) z += 360;
@@ -11721,23 +11756,23 @@ function drive() {
 				var mlt = 0;
 				var arch = 0;
 				
-				if (scy[c][2] != scy[c][0]) {
-					if (scy[c][2] < scy[c][0]) { mlt = -1; } else { mlt = 1; }
+				if (cornerVelY[c][2] != cornerVelY[c][0]) {
+					if (cornerVelY[c][2] < cornerVelY[c][0]) { mlt = -1; } else { mlt = 1; }
 					arch = (Math.sqrt(((kz[0] - kz[2]) * (kz[0] - kz[2]) + (ky[0] - ky[2]) * (ky[0] - ky[2]) + (kx[0] - kx[2]) * (kx[0] - kx[2]))) / (Math.abs(car[c].keyz[0]) + Math.abs(car[c].keyz[2])));
 					if (arch >= 0.9998) { nzy = mlt; } else { nzy = ((Math.acos(arch) / 0.017453292519943295) * mlt); }
 				}
-				if (scy[c][3] != scy[c][1]) {
-					if (scy[c][3] < scy[c][1]) { mlt = -1; } else { mlt = 1; }
+				if (cornerVelY[c][3] != cornerVelY[c][1]) {
+					if (cornerVelY[c][3] < cornerVelY[c][1]) { mlt = -1; } else { mlt = 1; }
 					arch = (Math.sqrt(((kz[1] - kz[3]) * (kz[1] - kz[3]) + (ky[1] - ky[3]) * (ky[1] - ky[3]) + (kx[1] - kx[3]) * (kx[1] - kx[3]))) / (Math.abs(car[c].keyz[1]) + Math.abs(car[c].keyz[3])));
 					if (arch >= 0.9998) { nzyr = mlt; } else { nzyr = ((Math.acos(arch) / 0.017453292519943295) * mlt); }
 				}
-				if (scy[c][1] != scy[c][0]) {
-					if (scy[c][1] < scy[c][0]) { mlt = -1; } else { mlt = 1; }
+				if (cornerVelY[c][1] != cornerVelY[c][0]) {
+					if (cornerVelY[c][1] < cornerVelY[c][0]) { mlt = -1; } else { mlt = 1; }
 					arch = (Math.sqrt(((kz[0] - kz[1]) * (kz[0] - kz[1]) + (ky[0] - ky[1]) * (ky[0] - ky[1]) + (kx[0] - kx[1]) * (kx[0] - kx[1]))) / (Math.abs(car[c].keyx[0]) + Math.abs(car[c].keyx[1])));
 					if (arch >= 0.9998) { nxy = mlt; } else { nxy = ((Math.acos(arch) / 0.017453292519943295) * mlt); }
 				}
-				if (scy[c][3] != scy[c][2]) {
-					if (scy[c][3] < scy[c][2]) { mlt = -1; } else { mlt = 1; }
+				if (cornerVelY[c][3] != cornerVelY[c][2]) {
+					if (cornerVelY[c][3] < cornerVelY[c][2]) { mlt = -1; } else { mlt = 1; }
 					arch = (Math.sqrt(((kz[2] - kz[3]) * (kz[2] - kz[3]) + (ky[2] - ky[3]) * (ky[2] - ky[3]) + (kx[2] - kx[3]) * (kx[2] - kx[3]))) / (Math.abs(car[c].keyx[2]) + Math.abs(car[c].keyx[3])));
 					if (arch >= 0.9998) { nxyr = mlt; } else { nxyr = ((Math.acos(arch) / 0.017453292519943295) * mlt); }
 				}
@@ -11750,21 +11785,21 @@ function drive() {
 				dxz -= 360;
 			}
 			if (Math.abs(dxz) > 90) {
-				pmlt[c] = 1;
+				yawSpinSignA[c] = 1;
 			} else {
-				pmlt[c] = -1;
+				yawSpinSignA[c] = -1;
 			}
 			dxz = Math.abs(car[c].xz - 45);
 			while (dxz > 180) {
 				dxz -= 360;
 			}
 			if (Math.abs(dxz) > 90) {
-				nmlt[c] = 1;
+				yawSpinSignB[c] = 1;
 			} else {
-				nmlt[c] = -1;
+				yawSpinSignB[c] = -1;
 			}
 		}
-		car[c].xz += (forca[c] * 10 * physicsMultiplier * ((scz[c][0] * nmlt[c]) - (scz[c][1] * pmlt[c]) + (scz[c][2] * pmlt[c]) - (scz[c][3] * nmlt[c]) + (scx[c][0] * pmlt[c]) + (scx[c][1] * nmlt[c]) - (scx[c][2] * nmlt[c]) - (scx[c][3] * pmlt[c])));
+		car[c].xz += (spinTorqueFactor[c] * 10 * physicsMultiplier * ((cornerVelZ[c][0] * yawSpinSignB[c]) - (cornerVelZ[c][1] * yawSpinSignA[c]) + (cornerVelZ[c][2] * yawSpinSignA[c]) - (cornerVelZ[c][3] * yawSpinSignB[c]) + (cornerVelX[c][0] * yawSpinSignA[c]) + (cornerVelX[c][1] * yawSpinSignB[c]) - (cornerVelX[c][2] * yawSpinSignB[c]) - (cornerVelX[c][3] * yawSpinSignA[c])));
 		if (Math.abs(nzyr) > Math.abs(nzy)) {
 			nzy = nzyr;
 		}
@@ -11824,7 +11859,7 @@ function drive() {
 			}
 		}
 		if (frgm >= physicsMultiplier) {
-			if ((!carIsGrounded[c]) && (wtouch[c])) {
+			if ((!carIsGrounded[c]) && (anyCornerGrounded[c])) {
 				if (cntouch[c] == 10) {
 					carIsGrounded[c] = true;
 				} else {
@@ -11880,7 +11915,7 @@ function drive() {
 				car[c].zy = pzy[c];
 			}
 		}
-		if ((wtouch[c]) && (!capsized[c])) {
+		if ((anyCornerGrounded[c]) && (!capsized[c])) {
 			var mtilt = ((speed[c] / carDefinition.swits[cn][2]) * 14 * (carDefinition.bounce[cn] - 0.4));
 			if ((u[c].left) && (tilt[c] < mtilt) && (tilt[c] >= 0)) {
 				tilt[c] += (0.4 * physicsMultiplier);
@@ -11900,7 +11935,7 @@ function drive() {
 				}
 			}
 			car[c].xy += tilt[c];
-			if (gtouch[c]) {
+			if (onFlatGround[c]) {
 				car[c].y -= ((Math.abs(tilt[c]) / 30) * physicsMultiplier);
 			}
 		} else {
@@ -11909,11 +11944,11 @@ function drive() {
 			}
 		}
 		if (frgm >= physicsMultiplier) {
-			if ((carIsGrounded[c]) && (tskd == 2)) {
+			if ((carIsGrounded[c]) && (surfaceType == 2)) {
 				car[c].zy += (((Math.random() * 5 * speed[c] / carDefinition.swits[cn][2]) - (2.5 * speed[c] / carDefinition.swits[cn][2])) * (carDefinition.bounce[cn] - 0.3));
 				car[c].xy += (((Math.random() * 5 * speed[c] / carDefinition.swits[cn][2]) - (2.5 * speed[c] / carDefinition.swits[cn][2])) * (carDefinition.bounce[cn] - 0.3));
 			}
-			if ((wtouch[c]) && (tskd == 1)) {
+			if ((anyCornerGrounded[c]) && (surfaceType == 1)) {
 				car[c].zy += (((Math.random() * 3.34 * speed[c] / carDefinition.swits[cn][2]) - (1.67 * speed[c] / carDefinition.swits[cn][2])) * (carDefinition.bounce[cn] - 0.3));
 				car[c].xy += (((Math.random() * 3.34 * speed[c] / carDefinition.swits[cn][2]) - (1.67 * speed[c] / carDefinition.swits[cn][2])) * (carDefinition.bounce[cn] - 0.3));
 			}
@@ -11951,7 +11986,7 @@ function drive() {
 						embos[c] = 0;
 						cntdest[c] = 7;
 					}
-					firexp(c, avnx, ((scy[c][0] + scy[c][1] + scy[c][2] + scy[c][3]) / 4), avnz);
+					firexp(c, avnx, ((cornerVelY[c][0] + cornerVelY[c][1] + cornerVelY[c][2] + cornerVelY[c][3]) / 4), avnz);
 					if (cntdest[c] < 24) {
 						embos[c]++;
 						if (embos[c] == 5) {
@@ -11981,7 +12016,7 @@ function drive() {
 					if (clear[c] == (ic + (nlaps[c] * cp.nsp))) {
 						cov = 1;
 					}
-					if ((Math.abs(car[c].z - cp.z[i]) < (6 + (Math.abs(scz[c][0] + scz[c][1] + scz[c][2] + scz[c][3]) / 4))) && (Math.abs(car[c].x - cp.x[i]) < 70) && (Math.abs(car[c].y - cp.y[i] - 15) < 45)) {
+					if ((Math.abs(car[c].z - cp.z[i]) < (6 + (Math.abs(cornerVelZ[c][0] + cornerVelZ[c][1] + cornerVelZ[c][2] + cornerVelZ[c][3]) / 4))) && (Math.abs(car[c].x - cp.x[i]) < 70) && (Math.abs(car[c].y - cp.y[i] - 15) < 45)) {
 						if (clear[c] == (ic + (nlaps[c] * cp.nsp) - 1)) {
 							clear[c] = (ic + (nlaps[c] * cp.nsp));
 							pcleared[c] = i;
@@ -11993,7 +12028,7 @@ function drive() {
 					if (clear[c] == (ic + (nlaps[c] * cp.nsp))) {
 						cov = 1;
 					}
-					if ((Math.abs(car[c].x - cp.x[i]) < (6 + (Math.abs(scx[c][0] + scx[c][1] + scx[c][2] + scx[c][3]) / 4))) && (Math.abs(car[c].z - cp.z[i]) < 70) && (Math.abs(car[c].y - cp.y[i] - 15) < 45)) {
+					if ((Math.abs(car[c].x - cp.x[i]) < (6 + (Math.abs(cornerVelX[c][0] + cornerVelX[c][1] + cornerVelX[c][2] + cornerVelX[c][3]) / 4))) && (Math.abs(car[c].z - cp.z[i]) < 70) && (Math.abs(car[c].y - cp.y[i] - 15) < 45)) {
 						if (clear[c] == (ic + (nlaps[c] * cp.nsp) - 1)) {
 							clear[c] = (ic + (nlaps[c] * cp.nsp));
 							pcleared[c] = i;
@@ -12188,7 +12223,7 @@ function drive() {
 					if (capcnt[c] != 0) {
 						capcnt[c] = 0;
 					}
-					if ((gtouch[c]) && (frgm >= physicsMultiplier)) {
+					if ((onFlatGround[c]) && (frgm >= physicsMultiplier)) {
 						if (trcnt[c] != 0) {
 							if (trcnt[c] == 9) {
 								powerup[c] = 0;
@@ -12292,7 +12327,7 @@ function drive() {
 					if (capcnt[c] == 0) {
 						var out = 0;
 						for (var i = 0; i < 4; i++) {
-							if ((Math.abs(scz[c][i]) < flmat) && (Math.abs(scx[c][i]) < flmat)) {
+							if ((Math.abs(cornerVelZ[c][i]) < flmat) && (Math.abs(cornerVelX[c][i]) < flmat)) {
 								out++;
 							}
 						}
@@ -12449,28 +12484,28 @@ function colide(c, xc) {
 		}
 	}
 	if (dominate[c][xc]) {
-		var crad = ((((scz[c][0] - scz[xc][0] + scz[c][1] - scz[xc][1] + scz[c][2] - scz[xc][2] + scz[c][3] - scz[xc][3]) * (scz[c][0] - scz[xc][0] + scz[c][1] - scz[xc][1] + scz[c][2] - scz[xc][2] + scz[c][3] - scz[xc][3])) + ((scx[c][0] - scx[xc][0] + scx[c][1] - scx[xc][1] + scx[c][2] - scx[xc][2] + scx[c][3] - scx[xc][3]) * (scx[c][0] - scx[xc][0] + scx[c][1] - scx[xc][1] + scx[c][2] - scx[xc][2] + scx[c][3] - scx[xc][3]))) / 16);
+		var crad = ((((cornerVelZ[c][0] - cornerVelZ[xc][0] + cornerVelZ[c][1] - cornerVelZ[xc][1] + cornerVelZ[c][2] - cornerVelZ[xc][2] + cornerVelZ[c][3] - cornerVelZ[xc][3]) * (cornerVelZ[c][0] - cornerVelZ[xc][0] + cornerVelZ[c][1] - cornerVelZ[xc][1] + cornerVelZ[c][2] - cornerVelZ[xc][2] + cornerVelZ[c][3] - cornerVelZ[xc][3])) + ((cornerVelX[c][0] - cornerVelX[xc][0] + cornerVelX[c][1] - cornerVelX[xc][1] + cornerVelX[c][2] - cornerVelX[xc][2] + cornerVelX[c][3] - cornerVelX[xc][3]) * (cornerVelX[c][0] - cornerVelX[xc][0] + cornerVelX[c][1] - cornerVelX[xc][1] + cornerVelX[c][2] - cornerVelX[xc][2] + cornerVelX[c][3] - cornerVelX[xc][3]))) / 16);
 		var arad = 70;
 		for (var i = 0; i < 4; i++) {
 			var gotcol = false;
 			for (var j = 0; j < 4; j++) {
 				if ((rpy(kx[i], xkx[j], ky[i], xky[j], kz[i], xkz[j]) < ((crad + arad) * (carDefinition.comprad[car[xc].typ] + carDefinition.comprad[car[c].typ])))) {
-					if (Math.abs(scx[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(scx[xc][j] * carDefinition.moment[car[xc].typ])) {
-						var tm = (scx[xc][j] * carDefinition.revpush[car[c].typ]);
+					if (Math.abs(cornerVelX[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(cornerVelX[xc][j] * carDefinition.moment[car[xc].typ])) {
+						var tm = (cornerVelX[xc][j] * carDefinition.revpush[car[c].typ]);
 						if (tm > 30) {
 							tm = 30;
 						}
 						if (tm < -30) {
 							tm = -30;
 						}
-						var vctm = (scx[c][i] * carDefinition.push[car[c].typ]);
+						var vctm = (cornerVelX[c][i] * carDefinition.push[car[c].typ]);
 						if (vctm > 30) {
 							vctm = 30;
 						}
 						if (vctm < -30) {
 							vctm = -30;
 						}
-						scx[xc][j] += vctm;
+						cornerVelX[xc][j] += vctm;
 						if (c == 0) {
 							colidim[xc] = true;
 						}
@@ -12478,9 +12513,9 @@ function colide(c, xc) {
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
-						scx[c][i] -= tm;
+						cornerVelX[c][i] -= tm;
 						regn(0, i, -tm * carDefinition.moment[car[c].typ], c);
-						scy[c][i] += carDefinition.revlift[car[c].typ];
+						cornerVelY[c][i] += carDefinition.revlift[car[c].typ];
 						if (c == 0) {
 							colidim[xc] = true;
 						}
@@ -12489,25 +12524,25 @@ function colide(c, xc) {
 							colidim[xc] = false;
 						}
 						if (Math.random() > Math.random()) {
-							sprks(car[c].typ, ((kx[i] + xkx[j]) / 2), ((ky[i] + xky[j]) / 2), ((kz[i] + xkz[j]) / 2), ((scx[xc][j] + scx[c][i]) / 4), ((scy[xc][j] + scy[c][i]) / 4), ((scz[xc][j] + scz[c][i]) / 4), 2);
+							sprks(car[c].typ, ((kx[i] + xkx[j]) / 2), ((ky[i] + xky[j]) / 2), ((kz[i] + xkz[j]) / 2), ((cornerVelX[xc][j] + cornerVelX[c][i]) / 4), ((cornerVelY[xc][j] + cornerVelY[c][i]) / 4), ((cornerVelZ[xc][j] + cornerVelZ[c][i]) / 4), 2);
 						}
 					}
-					if (Math.abs(scz[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(scz[xc][j] * carDefinition.moment[car[xc].typ])) {
-						var tm = (scz[xc][j] * carDefinition.revpush[car[c].typ]);
+					if (Math.abs(cornerVelZ[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(cornerVelZ[xc][j] * carDefinition.moment[car[xc].typ])) {
+						var tm = (cornerVelZ[xc][j] * carDefinition.revpush[car[c].typ]);
 						if (tm > 30) {
 							tm = 30;
 						}
 						if (tm < -30) {
 							tm = -30;
 						}
-						var vctm = (scz[c][i] * carDefinition.push[car[c].typ]);
+						var vctm = (cornerVelZ[c][i] * carDefinition.push[car[c].typ]);
 						if (vctm > 30) {
 							vctm = 30;
 						}
 						if (vctm < -30) {
 							vctm = -30;
 						}
-						scz[xc][j] += vctm;
+						cornerVelZ[xc][j] += vctm;
 						if (c == 0) {
 							colidim[xc] = true;
 						}
@@ -12515,9 +12550,9 @@ function colide(c, xc) {
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
-						scz[c][i] -= tm;
+						cornerVelZ[c][i] -= tm;
 						regn(1, i, -tm * carDefinition.moment[car[c].typ], c);
-						scy[c][i] += carDefinition.revlift[car[c].typ];
+						cornerVelY[c][i] += carDefinition.revlift[car[c].typ];
 						if (c == 0) {
 							colidim[xc] = true;
 						}
@@ -12526,7 +12561,7 @@ function colide(c, xc) {
 							colidim[xc] = false;
 						}
 						if (Math.random() > Math.random()) {
-							sprks(car[c].typ, ((kx[i] + xkx[j]) / 2), ((ky[i] + xky[j]) / 2), ((kz[i] + xkz[j]) / 2), ((scx[xc][j] + scx[c][i]) / 4), ((scy[xc][j] + scy[c][i]) / 4), ((scz[xc][j] + scz[c][i]) / 4), 2);
+							sprks(car[c].typ, ((kx[i] + xkx[j]) / 2), ((ky[i] + xky[j]) / 2), ((kz[i] + xkz[j]) / 2), ((cornerVelX[xc][j] + cornerVelX[c][i]) / 4), ((cornerVelY[xc][j] + cornerVelY[c][i]) / 4), ((cornerVelZ[xc][j] + cornerVelZ[c][i]) / 4), 2);
 						}
 					}
 					if (c == 0) {
@@ -12535,7 +12570,7 @@ function colide(c, xc) {
 					if (xc == 0) {
 						lastcolido[c] = 70;
 					}
-					scy[xc][j] += carDefinition.lift[car[c].typ];
+					cornerVelY[xc][j] += carDefinition.lift[car[c].typ];
 					gotcol = true;
 				}
 			}
@@ -12567,22 +12602,22 @@ function colide(c, xc) {
 							j = k;
 						}
 					}
-					if (Math.abs(scx[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(scx[xc][j] * carDefinition.moment[car[xc].typ])) {
-						var tm = (scx[xc][j] * carDefinition.revpush[car[c].typ]);
+					if (Math.abs(cornerVelX[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(cornerVelX[xc][j] * carDefinition.moment[car[xc].typ])) {
+						var tm = (cornerVelX[xc][j] * carDefinition.revpush[car[c].typ]);
 						if (tm > 30) {
 							tm = 30;
 						}
 						if (tm < -30) {
 							tm = -30;
 						}
-						var vctm = (scx[c][i] * carDefinition.push[car[c].typ]);
+						var vctm = (cornerVelX[c][i] * carDefinition.push[car[c].typ]);
 						if (vctm > 30) {
 							vctm = 30;
 						}
 						if (vctm < -30) {
 							vctm = -30;
 						}
-						scx[xc][j] += vctm;
+						cornerVelX[xc][j] += vctm;
 						if (c == 0) {
 							colidim[xc] = true;
 						}
@@ -12590,9 +12625,9 @@ function colide(c, xc) {
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
-						scx[c][i] -= tm;
+						cornerVelX[c][i] -= tm;
 						regn(0, i, -tm * carDefinition.moment[car[c].typ], c);
-						scy[c][i] += carDefinition.revlift[car[c].typ];
+						cornerVelY[c][i] += carDefinition.revlift[car[c].typ];
 						if (c == 0) {
 							colidim[xc] = true;
 						}
@@ -12601,25 +12636,25 @@ function colide(c, xc) {
 							colidim[xc] = false;
 						}
 						if (Math.random() > Math.random()) {
-							sprks(car[c].typ, ((kx[i] + xkx[j]) / 2), ((ky[i] + xky[j]) / 2), ((kz[i] + xkz[j]) / 2), ((scx[xc][j] + scx[c][i]) / 4), ((scy[xc][j] + scy[c][i]) / 4), ((scz[xc][j] + scz[c][i]) / 4), 2);
+							sprks(car[c].typ, ((kx[i] + xkx[j]) / 2), ((ky[i] + xky[j]) / 2), ((kz[i] + xkz[j]) / 2), ((cornerVelX[xc][j] + cornerVelX[c][i]) / 4), ((cornerVelY[xc][j] + cornerVelY[c][i]) / 4), ((cornerVelZ[xc][j] + cornerVelZ[c][i]) / 4), 2);
 						}
 					}
-					if (Math.abs(scz[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(scz[xc][j] * carDefinition.moment[car[xc].typ])) {
-						var tm = (scz[xc][j] * carDefinition.revpush[car[c].typ]);
+					if (Math.abs(cornerVelZ[c][i] * carDefinition.moment[car[c].typ]) > Math.abs(cornerVelZ[xc][j] * carDefinition.moment[car[xc].typ])) {
+						var tm = (cornerVelZ[xc][j] * carDefinition.revpush[car[c].typ]);
 						if (tm > 30) {
 							tm = 30;
 						}
 						if (tm < -30) {
 							tm = -30;
 						}
-						var vctm = (scz[c][i] * carDefinition.push[car[c].typ]);
+						var vctm = (cornerVelZ[c][i] * carDefinition.push[car[c].typ]);
 						if (vctm > 30) {
 							vctm = 30;
 						}
 						if (vctm < -30) {
 							vctm = -30;
 						}
-						scz[xc][j] += vctm;
+						cornerVelZ[xc][j] += vctm;
 						if (c == 0) {
 							colidim[xc] = true;
 						}
@@ -12627,9 +12662,9 @@ function colide(c, xc) {
 						if (colidim[xc]) {
 							colidim[xc] = false;
 						}
-						scz[c][i] -= tm;
+						cornerVelZ[c][i] -= tm;
 						regn(1, i, -tm * carDefinition.moment[car[c].typ], c);
-						scy[c][i] += carDefinition.revlift[car[c].typ];
+						cornerVelY[c][i] += carDefinition.revlift[car[c].typ];
 						if (c == 0) {
 							colidim[xc] = true;
 						}
@@ -12638,7 +12673,7 @@ function colide(c, xc) {
 							colidim[xc] = false;
 						}
 						if (Math.random() > Math.random()) {
-							sprks(car[c].typ, ((kx[i] + xkx[j]) / 2), ((ky[i] + xky[j]) / 2), ((kz[i] + xkz[j]) / 2), ((scx[xc][j] + scx[c][i]) / 4), ((scy[xc][j] + scy[c][i]) / 4), ((scz[xc][j] + scz[c][i]) / 4), 2);
+							sprks(car[c].typ, ((kx[i] + xkx[j]) / 2), ((ky[i] + xky[j]) / 2), ((kz[i] + xkz[j]) / 2), ((cornerVelX[xc][j] + cornerVelX[c][i]) / 4), ((cornerVelY[xc][j] + cornerVelY[c][i]) / 4), ((cornerVelZ[xc][j] + cornerVelZ[c][i]) / 4), 2);
 						}
 					}
 					if (c == 0) {
@@ -12647,7 +12682,7 @@ function colide(c, xc) {
 					if (xc == 0) {
 						lastcolido[c] = 70;
 					}
-					scy[xc][j] += carDefinition.lift[car[c].typ];
+					cornerVelY[xc][j] += carDefinition.lift[car[c].typ];
 				}
 			}
 		}
@@ -12658,11 +12693,11 @@ for (var iterationNumber = 0; iterationNumber < ncars; iterationNumber++) { //se
 	colidim[iterationNumber] = false;
 }
 function regn(nr, k, mag, c) {
-	if (fase == 7) {
+	if (gameState == 7) {
 		mag *= carDefinition.dammult[car[c].typ];
 	}
 	if (Math.abs(mag) > 10) {
-		if (fase == 7) {
+		if (gameState == 7) {
 			repcar[c].regat[repcar[c].nreg] = 430;
 			repcar[c].regnr[repcar[c].nreg] = nr;
 			repcar[c].regk[repcar[c].nreg] = k;
@@ -12719,20 +12754,22 @@ function regn(nr, k, mag, c) {
 					nbsq[c]++;
 				}
 			}
-			if ((fase == 7) && (c == 0 || colidim[c])) {
+			if ((gameState == 7) && (c == 0 || colidim[c])) {
 				crashsnd(mag, (xsing * zsing));
 			}
 		} else {
-			if ((fase == 7) && (c == 0 || colidim[c])) {
+			if ((gameState == 7) && (c == 0 || colidim[c])) {
 				crashsnd(mag, 0);
 			}
 		}
 		var rad = carobj[car[c].typ];
 		// --- BYPASS DEFORMATION FOR LEGACY .RAD MODELS ---
 		if (rad.isLegacyRad) {
-			if (fase == 7) {
+			if (gameState == 7) {
 				// Accumulate damage mathematically so the wasted/health systems work
-				//hitmag[c] += (Math.abs(mag) * 2.5); 
+				//if (!calcDamageWithTris) {
+					//hitmag[c] += (Math.abs(mag) * 2.5);
+				//}
 				//console.log("nr value: " + nr);
 				//console.log("pyo keyx: " + pyo(car[c].keyx[k]));
 				//console.log("pyo keyz: " + pyo(car[c].keyz[k]));
@@ -12740,192 +12777,84 @@ function regn(nr, k, mag, c) {
 			//return;
 		}
 		if (!nr2stop) {
-			if (rad.iscar == 1) {
-				rad.dvert = [];
-				for (var i = 0; i < rad.ni; i++) {
-					rad.dvert[(i * 3)] = -rad.vrt[(rad.tri[(i * 3)] * 3)];
-					rad.dvert[((i * 3) + 1)] = rad.vrt[((rad.tri[(i * 3)] * 3) + 1)];
-					rad.dvert[((i * 3) + 2)] = rad.vrt[((rad.tri[(i * 3)] * 3) + 2)];
+			if (gameState == 7) {
+				var damMag = Math.abs(mag);
+				if (nr == 2) {
+					var tiltScale = Math.abs(msin(car[c].zy)) + Math.abs(msin(car[c].xy));
+					if (tiltScale > 1.0) tiltScale = 1.0;
+					damMag *= tiltScale;
 				}
-				rad.iscar = 2;
+				hitmag[c] += damMag * 2.5;
 			}
-			var pixelread = false;
-			if (animateCrashes) {
-				var framebuffer = gl.createFramebuffer();
-				gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-				gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rad.texture[1], 0);
-				var pixels = null;
-				if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) == gl.FRAMEBUFFER_COMPLETE) {
-					pixels = new Uint8Array((textureResolution * textureResolution * 4));
-					gl.readPixels(0, 0, textureResolution, textureResolution, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-					pixelread = true;
-				}
-			}
-			var tsq = 0,
-			nsq = 0;
-			for (var i = 0; i < rad.ni; i++) {
-				var tmag = 0;
-				var modpix = 0;
-				if ((nr < 3) && (pyo(car[c].keyx[k], rad.dvert[(i * 3)], car[c].keyz[k], rad.dvert[((i * 3) + 2)]) < carDefinition.clrad[car[c].typ])) {
-					tmag = ((mag / 30) * Math.random());
-					if (nr == 0) {
-						rad.dvert[((i * 3) + 2)] -= (tmag * msin(car[c].xz) * mcos(car[c].zy));
-						rad.dvert[(i * 3)] += (tmag * mcos(car[c].xz) * mcos(car[c].xy));
-					}
-					if (nr == 1) {
-						rad.dvert[((i * 3) + 2)] += (tmag * mcos(car[c].xz) * mcos(car[c].zy));
-						rad.dvert[(i * 3)] += (tmag * msin(car[c].xz) * mcos(car[c].xy));
-					}
-					if (nr == 2) {
-						rad.dvert[((i * 3) + 2)] -= (tmag * msin(car[c].zy));
-						rad.dvert[(i * 3)] += (tmag * msin(car[c].xy));
-					}
-					if (Math.abs(tmag) > 0.1) {
-						if (Math.random() > 0.91) {
-							if (fase != 9) {
-								if (animateCrashes) chipaway(c, rad.dvert[(i * 3)], rad.dvert[((i * 3) + 1)], rad.dvert[((i * 3) + 2)], tmag);
-							}
+
+			if (animateCrashes && rad.deformVerts && rad.restWebglVerts) {
+				var verts = rad.deformVerts;
+				var rest = rad.restWebglVerts;
+				var vCount = verts.length / 3;
+				var tsq = 0, nsq = 0;
+				var chipsThisHit = 0;
+				var deformedAny = false;
+
+				var clrad = carDefinition.clrad[car[c].typ];
+				var kx = car[c].keyx[k];
+				var kz = car[c].keyz[k];
+				var flipy = carDefinition.flipy[car[c].typ];
+				var maxSq = carDefinition.msquash[car[c].typ];
+
+				var dx0 = mcos(car[c].xz) * mcos(car[c].xy);
+				var dz0 = msin(car[c].xz) * mcos(car[c].zy);
+				var dx1 = msin(car[c].xz) * mcos(car[c].xy);
+				var dz1 = mcos(car[c].xz) * mcos(car[c].zy);
+				var dx2 = msin(car[c].xy);
+				var dz2 = msin(car[c].zy);
+
+				for (var i = 0; i < vCount; i++) {
+					var i3 = i * 3;
+					var vx = verts[i3], vy = verts[i3 + 1], vz = verts[i3 + 2];
+					// Deterministic 0..1 factor from rest position so coincident seam vertices stay welded
+					var rx = rest[i3], ry = rest[i3 + 1], rz = rest[i3 + 2];
+					var rHash = Math.abs(Math.sin(rx * 12.9898 + ry * 78.233 + rz * 37.719));
+					rHash -= Math.floor(rHash);
+
+					if (nr < 3 && pyo(kx, vx, kz, vz) < clrad) {
+						var tmag = (mag / 30) * Math.random() * crashExaggeration;
+						if (nr == 0) {
+							verts[i3 + 2] -= tmag * dz0;
+							verts[i3]     += tmag * dx0;
+						} else if (nr == 1) {
+							verts[i3 + 2] += tmag * dz1;
+							verts[i3]     += tmag * dx1;
+						} else if (nr == 2) {
+							verts[i3 + 2] -= tmag * dz2;
+							verts[i3]     += tmag * dx2;
+						}
+						deformedAny = true;
+
+						if (!rad.isLegacyRad && chipsThisHit < 10 && Math.abs(tmag) > 0.1 && Math.random() > 0.91 && gameState != 9) {
+							chipaway(c, verts[i3], verts[i3 + 1], verts[i3 + 2], tmag, i);
+							chipsThisHit++;
 						}
 					}
-					if (fase == 7) {
-						hitmag[c] += (Math.abs(tmag) * 0.667);
-					}
-					if (animateCrashes) modpix = 1;
-				}
-				if ((nr == 3) && (Math.abs(rad.dvert[((i * 3) + 1)] - carDefinition.flipy[car[c].typ] - squash[c]) < (carDefinition.msquash[c][car[c].typ] * 3) || rad.dvert[((i * 3) + 1)] > carDefinition.flipy[car[c].typ] + squash[c]) && (Math.abs(squash[c]) < carDefinition.msquash[car[c].typ])) {
-					tmag = ((mag / 15) * Math.random());
-					rad.dvert[((i * 3) + 1)] -= tmag;
-					tsq -= tmag;
-					nsq++;
-					if (Math.abs(tmag) > 0.1) {
-						if (Math.random() > 0.91) {
-							if (fase != 9) {
-								if (animateCrashes) chipaway(c, rad.dvert[(i * 3)], rad.dvert[((i * 3) + 1)], rad.dvert[((i * 3) + 2)], tmag);
-							}
-						}
-					}
-					if (fase == 7) {
-						hitmag[c] += (Math.abs(tmag) * 0.667);
-					}
-					if (animateCrashes) modpix = 2;
-				}
-				if ((pixelread) && (modpix)) {
-					if (!pxc) continue; //dont wanna bother fixing this bug
-					var pxc = Math.round(rad.tex[(rad.tri[((i * 3) + 2)] * 2)] * textureResolution);
-					var pyc = Math.round((1 - rad.tex[((rad.tri[((i * 3) + 2)] * 2) + 1)]) * textureResolution);
-					var cmag = (Math.abs(tmag) * 11 * carDefinition.dammult[car[c].typ] * carDefinition.colrdammult[car[c].typ]);
-					var npt = Math.round(cmag + (Math.random() * cmag));
-					for (var p = 0; p < npt; p++) {
-						var pxv = Math.round((6 * Math.random()) - 3);
-						var pyv = Math.round((6 * Math.random()) - 3);
-						if ((pxv == 0) && (pyv == 0)) {
-							var ein = 1;
-							if (Math.random() > Math.random()) {
-								ein = -1;
-							}
-							if (Math.random() > Math.random()) {
-								pxv += ein;
-							} else {
-								pyv += ein;
-							}
-						}
-						var px = (pxc + pxv);
-						var py = (pyc + pyv);
-						var rnp = Math.round(20 + (Math.random() * 100));
-						var glass = false;
-						var ongrey = false;
-						if (modpix == 2) {
-							glass = true;
-						}
-						while ((rnp > 0) || (glass)) {
-							var pp = ((px * 4) + (py * textureResolution * 4));
-							if ((pixels[pp] == pixels[pp + 1]) && (pixels[pp + 1] == pixels[pp + 2])) {
-								pixels[pp] += Math.round((Math.random() * 10) - 5);
-								if (pixels[pp] < 0) {
-									pixels[pp] = 0;
-								}
-								if (pixels[pp] > 192) {
-									pixels[pp] = 192;
-								}
-								pixels[pp + 1] = pixels[pp];
-								pixels[pp + 2] = pixels[pp];
-								if (!ongrey) {
-									ongrey = true;
-								}
-								if (glass) {
-									glass = false;
-									rnp = 0;
-								}
-							} else {
-								if ((pixels[pp] == skyglass[0]) && (pixels[pp + 1] == skyglass[1]) && (pixels[pp + 2] == skyglass[2])) {
-									if (!glass) {
-										if (Math.random() > 0.95) {
-											glass = true;
-										}
-										rnp = 0;
-									}
-									if (modpix == 2) {
-										if (Math.random() < 0.5) {
-											glass = false;
-										}
-										rnp = 0;
-										modpix = 3;
-									}
-									if (glass) {
-										pixels[pp + 3] -= 150;
-										if (pixels[pp + 3] < 0) {
-											pixels[pp + 3] = 0;
-										}
-									}
-								} else {
-									if ((!glass) && (!ongrey)) {
-										var av = (((Math.abs(pxv) + Math.abs(pyv)) / 2) + 1);
-										if (av < 2) {
-											av = 2;
-										}
-										pixels[pp] = ((65 + (pixels[pp] * av)) / (1 + av));
-										pixels[pp + 1] = ((57 + (pixels[pp + 1] * av)) / (1 + av));
-										pixels[pp + 2] = ((55 + (pixels[pp + 2] * av)) / (1 + av));
-										car[c].ctxl[0] = (px / textureResolution);
-										car[c].ctxl[1] = (py / textureResolution);
-										if (Math.random() > 0.8) {
-											if (Math.abs(pxv) < Math.abs(pyv)) {
-												pxv += Math.round((Math.random() * 2) - 1);
-											} else {
-												pyv += Math.round((Math.random() * 2) - 1);
-											}
-										}
-									} else {
-										glass = false;
-										rnp = 0;
-									}
-								}
-							}
-							px += pxv;
-							py += pyv;
-							rnp--;
+					if (nr == 3 && (Math.abs(vy - flipy - squash[c]) < (maxSq * 3) || vy > flipy + squash[c]) && Math.abs(squash[c]) < maxSq) {
+						var tmag3 = (mag / 15) * rHash;
+						verts[i3 + 1] -= tmag3;
+						tsq -= tmag3;
+						nsq++;
+						deformedAny = true;
+
+						if (!rad.isLegacyRad && chipsThisHit < 4 && Math.abs(tmag3) > 0.1 && Math.random() > 0.91 && gameState != 9) {
+							chipaway(c, verts[i3], verts[i3 + 1], verts[i3 + 2], tmag3, i);
+							chipsThisHit++;
 						}
 					}
 				}
+				if (nr == 3 && nsq > 0) squash[c] += (tsq / nsq);
+
+				if (deformedAny) {
+					gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
+					gl.bufferSubData(gl.ARRAY_BUFFER, 0, verts);
+				}
 			}
-			if ((nr == 3) && (nsq > 0)) {
-				squash[c] += (tsq / nsq);
-			}
-			if (pixelread) {
-				gl.bindTexture(gl.TEXTURE_2D, rad.texture[1]);
-				gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, textureResolution, textureResolution, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-				gl.generateMipmap(gl.TEXTURE_2D);
-			}
-			if (animateCrashes) {
-				gl.deleteFramebuffer(framebuffer);
-				rad.loaded = 0;
-				gl.deleteBuffer(rad.vbuf);
-				rad.vbuf = null;
-				rad.vbuf = gl.createBuffer();
-				gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
-				gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(rad.dvert), gl.STATIC_DRAW);
-			}
-			rad.loaded = 2;
 		}
 	}
 }
@@ -12963,21 +12892,13 @@ function chipburn(c) {
 }
 function fixcar(c) {
 	var rad = carobj[car[c].typ];
-	if (rad.isLegacyRad) {
-		rad.loaded = 2;
-		return;
-	}
-	if (!rad.dvert) rad.dvert = new Float32Array(rad.ni * 3);
-	for (var i = 0; i < rad.ni; i++) {
-		var vi = rad.tri[i * 3] * 3;
-		rad.dvert[i * 3] = -rad.vrt[vi];
-		rad.dvert[i * 3 + 1] = rad.vrt[vi + 1];
-		rad.dvert[i * 3 + 2] = rad.vrt[vi + 2];
-	}
-	rad.iscar = 2;
-	if (animateCrashes && rad.vbuf) {
+	if (rad.deformVerts && rad.restWebglVerts && rad.vbuf) {
+		rad.deformVerts.set(rad.restWebglVerts);
 		gl.bindBuffer(gl.ARRAY_BUFFER, rad.vbuf);
-		gl.bufferData(gl.ARRAY_BUFFER, rad.dvert, gl.STATIC_DRAW);
+		gl.bufferSubData(gl.ARRAY_BUFFER, 0, rad.deformVerts);
+	}
+	if (rad.isLegacyRad) {
+		return;
 	}
 	if (rad.cleanPixels && rad.livePixels && rad.texture && rad.texture[1]) {
 		rad.livePixels.set(rad.cleanPixels);
@@ -12985,7 +12906,6 @@ function fixcar(c) {
 		gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, textureResolution, textureResolution, gl.RGBA, gl.UNSIGNED_BYTE, rad.livePixels);
 		gl.generateMipmap(gl.TEXTURE_2D);
 	}
-	rad.loaded = 2;
 }
 function rotomat(xp, yp, an) {
 	if (an != 0) {
@@ -13035,7 +12955,7 @@ var canw = 1280, canh = 720, tcanh = 720;
 var mw = 1, mh = 1;
 var avm = 1;
 var adm = 0;
-var fase = 0;
+var gameState = 0;
 // --- MASTER LOOP & LERP UTILITIES ---
 var physicsAccumulator = 0;
 var lastFrameTime = performance.now();
@@ -13121,7 +13041,7 @@ function savePreviousStates() {
 	pFieldOfView = window.globalFieldOfView;
 
 	// 2. Skip caching heavy 3D game objects during Loading (0) or Main Menu (1)
-	if (typeof fase === 'undefined' || fase < 2) return;
+	if (typeof gameState === 'undefined' || gameState < 2) return;
 
 	// 3. Safely cache Racing Cars, their Shadows, and their Wheels
 	// 3. Safely cache Racing Cars, their Shadows, and their Wheels
@@ -13158,7 +13078,7 @@ function savePreviousStates() {
 				}
 			}
 		}
-		if (fase >= 7 && fase <= 10) {
+		if (gameState >= 7 && gameState <= 10) {
 			if (typeof obo !== 'undefined') {
 				for (var i = 0; i < nb; i++) {
 					if (!obo[i]) continue;
@@ -13392,38 +13312,38 @@ function doGameTick() {
 	if (window.smoothRendering) {
 		savePreviousStates();
 	}
-	if (fase == 0) {
+	if (gameState == 0) {
 		loaddata();
 	}
-	if (fase == 1) {
+	if (gameState == 1) {
 		drawmain();
 	}
-	if (fase == 2) {
+	if (gameState == 2) {
 		carselect();
 	}
-	if (fase == 3) {
+	if (gameState == 3) {
 		stageloading();
 	}
-	if (fase == 4) {
+	if (gameState == 4) {
 		stageselect();
 	}
-	if (fase == 5) {
+	if (gameState == 5) {
 		gameinstructions();
 	}
-	if (fase == 7 || fase == 8 || fase == 9 || fase == 10) {
+	if (gameState == 7 || gameState == 8 || gameState == 9 || gameState == 10) {
 		gameworks();
 	}
-	if (fase == 11) {
+	if (gameState == 11) {
 		pausedgame();
 	}
-	if (fase == 12) {
+	if (gameState == 12) {
 		endgame();
 		unlockedcar();
 	}
-	if (fase == 13) {
+	if (gameState == 13) {
 		resetgame();
 	}
-	if (fase == 14) {
+	if (gameState == 14) {
 		rd.fillStyle = "#15190D";
 		rd.fillRect(0, 0, canw, canh);
 		//hmm
@@ -13689,7 +13609,7 @@ function checknplay() {
 		//}
 		checkmusic = 1;
 	}
-	if ((checksnd) && (playedasnd) && (fase == 7) && (canplaysnd) && (sndload[25]) && (!mutegame)) {
+	if ((checksnd) && (playedasnd) && (gameState == 7) && (canplaysnd) && (sndload[25]) && (!mutegame)) {
 		//if (soundau.currentTime == 0) {
 			playsnd(25, 1);
 			checksnd = 1;
@@ -13900,9 +13820,9 @@ function enginsnd() {
 		if (((u[0].up) && (speed[0] > 0)) || ((u[0].down) && (speed[0] < 0))) {
 			pedl = true;
 		}
-		if ((wtouch[0]) && (!capsized[0])) {
+		if ((anyCornerGrounded[0]) && (!capsized[0])) {
 			if (carIsGrounded[0]) {
-				var flexd = (((skid[0] == 1) && (u[0].handb)) || (Math.abs(scz[0][0] - ((scz[0][1] + scz[0][0] + scz[0][2] + scz[0][3]) / 4)) > 0.1) || (Math.abs(scx[0][0] - ((scx[0][1] + scx[0][0] + scx[0][2] + scx[0][3]) / 4)) > 0.1));
+				var flexd = (((skidState[0] == 1) && (u[0].handb)) || (Math.abs(cornerVelZ[0][0] - ((cornerVelZ[0][1] + cornerVelZ[0][0] + cornerVelZ[0][2] + cornerVelZ[0][3]) / 4)) > 0.1) || (Math.abs(cornerVelX[0][0] - ((cornerVelX[0][1] + cornerVelX[0][0] + cornerVelX[0][2] + cornerVelX[0][3]) / 4)) > 0.1));
 				if (!flexd) {
 					if (pedl) {
 						if ((Math.abs(speed[0]) > 0) && (Math.abs(speed[0]) <= carDefinition.swits[sel[0]][0])) {
@@ -14175,7 +14095,7 @@ function pausedgame() {
 			playedforeplay = false;
 		}
 		gameplayStart();
-		fase = 7;
+		gameState = 7;
 		
 	}
 	on = 0;
@@ -14205,7 +14125,7 @@ function pausedgame() {
 		instmain = false;
 		ifase = 0;
 		dudo = 250;
-		fase = 5;
+		gameState = 5;
 	}
 	on = 0;
 	if (onhip == 3) {
@@ -14262,7 +14182,7 @@ function pausedgame() {
 				playedforeplay = false;
 			}
 			gameplayStart();
-			fase = 7;
+			gameState = 7;
 			
 			noten = 0;
 		}
@@ -14285,7 +14205,7 @@ function pausedgame() {
 			instmain = false;
 			ifase = 0;
 			dudo = 250;
-			fase = 5;
+			gameState = 5;
 		}
 		if (onhip == 3) {
 			for (var c = 0; c < ncars; c++) {
@@ -14330,7 +14250,7 @@ function pausedgame() {
 function afterquitgamead() {
 	fredo = 0;
 	onskip = false;
-	fase = 1;
+	gameState = 1;
 }
 var fredo = 0;
 var onskip = true;
@@ -14430,7 +14350,7 @@ function drawmain() {
 			instmain = true;
 			ifase = 0;
 			dudo = 250;
-			fase = 5;
+			gameState = 5;
 		}
 		if (drawbutton(3, (rigy - (150 * avm)), ((720 * mh) - (100 * avm)), 200, 70, "#FF1301", "#FF8A01", "#780800", "#784100", 0, "PLAY ", 25, 0.9, btimg[1], 0.9, true)) {
 			fredo = 29;
@@ -14445,7 +14365,7 @@ function drawmain() {
 		if (canreset) {
 			if (drawbutton(4, (rigy - (450 * avm)), ((720 * mh) - (90 * avm)), 280, 60, "#FF1301", "#FF8A01", "#780800", "#784100", 1, "Reset Game", 22, 0.9, null, 0, 0, false)) {
 				dudo = 250;
-				fase = 13;
+				gameState = 13;
 			}
 		}
 		musictog();
@@ -14482,7 +14402,7 @@ function drawmain() {
 			lvz = -0.5;
 			var fogdist = 10700;
 			setworld(snap, fogc, lvx, lvy, lvz, fogdist);
-			fase = 2;
+			gameState = 2;
 			
 		}
 	}
@@ -14787,18 +14707,18 @@ function gameinstructions() {
 	if (ifase == 4) {
 		if (drawbutton(3, ((1280 * fm) - (70 * fm) - (110 * avm)), (topo + (560 * fm) - (65 * avm)), 220, 60, "#0075D8", "#299DFF", "#003F74", "#006AC4", 0, "Finish ", 20, 0.9, btimg[1], 0.9, true)) {
 			if (instmain) {
-				fase = 1;
+				gameState = 1;
 				playMainMenuMusic();
 			} else {
-				fase = 11;
+				gameState = 11;
 			}
 		}
 		if (enter == 1) {
 			if (instmain) {
-				fase = 1;
+				gameState = 1;
 				playMainMenuMusic();
 			} else {
-				fase = 11;
+				gameState = 11;
 			}
 			enter = 2;
 		}
@@ -14815,10 +14735,10 @@ function gameinstructions() {
 	}
 	if ((!onabtn) && (mdown)) {
 		if (instmain) {
-			fase = 1;
+			gameState = 1;
 			playMainMenuMusic();
 		} else {
-			fase = 11;
+			gameState = 11;
 		}
 		mdown = false;
 	}
@@ -14866,7 +14786,7 @@ function resetgame() {
 	rd.fillText("Challenge yourself again and reset the game now?", ((200 * fm) + (20 * fm)), (topo + (276 * fm)));
 	if (drawbutton(3, (730 * fm), (topo + (410 * fm) - (65 * avm)), 500, 60, "#0075D8", "#299DFF", "#003F74", "#006AC4", 1, "Yes! Reset my game now", 20, 0.9, null, 0, false)) {}
 	if (drawbutton(4, ((240 * fm) + (100 * avm)), (topo + (560 * fm) - (65 * avm)), 200, 60, "#0075D8", "#299DFF", "#003F74", "#006AC4", 3, " Cancel", 18, 0.9, btimg[3], 0.9, false)) {
-		fase = 1;
+		gameState = 1;
 	}
 }
 var wasu = false, wasd = false, wasl = false, wasr = false, wash = false, wast = false;
@@ -15160,7 +15080,8 @@ function drawinter() {
 				engstarted = false;
 			}
 			stopstagetrack();
-			showEndgameAd();
+			gameState = 14;
+			afteradend();
 		}
 	} else {
 		if (holdcnt != 0) {
@@ -15177,7 +15098,7 @@ function drawinter() {
 				engsource.loop = false;
 				engstarted = false;
 			}
-			fase = 11;
+			gameState = 11;
 		}
 	}
 	if (raceStartCountdown <= 65) {
@@ -15353,7 +15274,7 @@ function drawinter() {
 					engsource.loop = false;
 					engstarted = false;
 				}
-				fase = 11;
+				gameState = 11;
 			}
 		}
 		onycl = oncla(3, (canw - (77.5 * avm)), ((73 * avm) + adwn), (58 * avm), (42 * avm));
@@ -15814,7 +15735,7 @@ function afteradend() {
 		
 	} else {
 		iniend();
-		fase = 12;
+		gameState = 12;
 	}
 	resumestagetrack();
 }
@@ -16109,16 +16030,16 @@ function drawhreplay() {
 	}
 	if ((cntreps == 2) && (fr == 427)) {
 		iniend();
-		fase = 12;
+		gameState = 12;
 	}
 	if (enter == 1) {
 		enter = 2;
 		iniend();
-		fase = 12;
+		gameState = 12;
 	}
 	if (drawbutton(1, (canw - (100 * avm) - (30 * mw)), (canh - (60 * avm) - (30 * mh)), 170, 60, "#019DFF", "#01BAFF", "#004A78", "#015777", 0, "Skip ", 20, 0.7, btimg[1], 0.7, false) || ((mdown) && (cp.stage == 1) && (unlocked == 1))) {
 		iniend();
-		fase = 12;
+		gameState = 12;
 	}
 	if (fr >= 428) {
 		rd.globalAlpha = 0.7;
@@ -16335,6 +16256,7 @@ function endgame() {
 	}
 }
 function oldafteradend() {
+	for (var c = 0; c < ncars; c++) fixcar(c);
 	if ((winner) && (unlocked == cp.stage) && (ncars != 1)) {
 		if (cp.stage != 17) {
 			unlocked++;
@@ -16346,7 +16268,7 @@ function oldafteradend() {
 	}
 	fredo = 0;
 	onskip = true;
-	fase = 1;
+	gameState = 1;
 }
 function drawcarselect() {
 	rd.clearRect(0, 0, canw, canh);
@@ -16538,26 +16460,15 @@ function drawcarselect() {
 					saveInfo("carsel", sel[0]);
 					stageloadtyp = 0;
 					stageload = -1;
-					fase = 3;
+					gameState = 3;
 				}
 				if (enter == 1) {
 					saveInfo("carsel", sel[0]);
 					stageloadtyp = 0;
 					stageload = -1;
-					fase = 3;
+					gameState = 3;
 					enter = 2;
 				}
-			/*} else {
-				if (drawbutton(3, (rigy - (165 * avm)), ((720 * mh) - (100 * avm)), 230, 70, "#0057E6", "#65EFFF", "#440078", "#2F00A8", 0, "PLAY ", 25, 0.9, btimg[4], 0.9, true)) {
-					pauseMainMenuMusic();
-					RewardCar();
-				}
-				if (enter == 1) {
-					pauseMainMenuMusic();
-					RewardCar();
-					enter = 2;
-				}
-			}*/
 		}
 	}
 	if (!flwg) {
@@ -16595,11 +16506,11 @@ function unlockrewcar() { //this function shouldnt ever be triggered...
 	saveInfo("carsel", sel[0]);
 	stageloadtyp = 0;
 	stageload = -1;
-	fase = 3;
+	gameState = 3;
 }
 function failedrewcar() {
 	playMainMenuMusic();
-	fase = 2;
+	gameState = 2;
 	
 }
 var alipha = 0;
@@ -16664,7 +16575,7 @@ function stageloading() {
 				dudo = 0;
 				ondud = 0;
 			}
-			fase = 4;
+			gameState = 4;
 			
 		} else {
 			gotGamepads();
@@ -16672,7 +16583,7 @@ function stageloading() {
 			gameplayStart();
 			pauseMainMenuMusic();
 			playStageMusic();
-			fase = 7;
+			gameState = 7;
 		}
 	}
 }
@@ -16899,7 +16810,7 @@ function drawstageselect() {
 					pauseMainMenuMusic();
 					playStageMusic();
 					ncars = 1;
-					fase = 7;
+					gameState = 7;
 				}
 			}
 			if (flkpl > 30) {
@@ -16939,14 +16850,14 @@ function drawstageselect() {
 				gameplayStart();
 				pauseMainMenuMusic();
 				playStageMusic();
-				fase = 7;
+				gameState = 7;
 			}
 			if (enter == 1) {
 				setworld(snap, fogc, lvx, lvy, lvz, fogdist);
 				gameplayStart();
 				pauseMainMenuMusic();
 				playStageMusic();
-				fase = 7;
+				gameState = 7;
 				enter = 2;
 			}
 			if (!flwg) {
@@ -17024,7 +16935,7 @@ function drawstageselect() {
 			bgsload = new Image();
 			bgsload.src = canvas2D.toDataURL("image/png");
 			stageloadtyp = 1;
-			fase = 3;
+			gameState = 3;
 		}
 	}
 	musictog();
@@ -17034,12 +16945,12 @@ function tipunlocked() {
 	//tiplocked = cp.stage;
 	ontip = true;
 	dudo = 0;
-	fase = 4;
+	gameState = 4;
 	
 }
 function tipunlockedfailed() {
 	playMainMenuMusic();
-	fase = 4;
+	gameState = 4;
 	
 }
 function spPolygon(stx, sty, xd, yd, fm, to, enx, eny) {
@@ -17975,9 +17886,9 @@ function record() {
 		repcar[c].wzy[429] = car[c].wzy;
 		repcar[c].wxz[429] = car[c].wxz;
 		if (repcar[c].destat != 700) {
-			repcar[c].avnx[429] = ((scx[c][0] + scx[c][1] + scx[c][2] + scx[c][3]) / 4);
-			repcar[c].avny[429] = ((scy[c][0] + scy[c][1] + scy[c][2] + scy[c][3]) / 4);
-			repcar[c].avnz[429] = ((scz[c][0] + scz[c][1] + scz[c][2] + scz[c][3]) / 4);
+			repcar[c].avnx[429] = ((cornerVelX[c][0] + cornerVelX[c][1] + cornerVelX[c][2] + cornerVelX[c][3]) / 4);
+			repcar[c].avny[429] = ((cornerVelY[c][0] + cornerVelY[c][1] + cornerVelY[c][2] + cornerVelY[c][3]) / 4);
+			repcar[c].avnz[429] = ((cornerVelZ[c][0] + cornerVelZ[c][1] + cornerVelZ[c][2] + cornerVelZ[c][3]) / 4);
 		}
 		for (var i = 0; i < repcar[c].nreg; i++) {
 			repcar[c].regat[i]--;
@@ -18135,7 +18046,7 @@ function catchnow(hty) {
 var fr = 0;
 var destnow = [];
 function rewindreplay() {
-	fase = 9;
+	gameState = 9;
 	fr = 0;
 	camode = 1;
 	cim = 0;
@@ -18176,7 +18087,7 @@ function rewindreplay() {
 		}
 	}
 	
-	fase = 8;
+	gameState = 8;
 }
 function replay() {
 	for (var c = 0; c < ncars; c++) {
@@ -18301,7 +18212,7 @@ function replay() {
 	oncheckpoint = reponcheckpoint[fr];
 	onlastcheck = reponlastcheck[fr];
 	if (fr == 429) {
-		fase = 11;
+		gameState = 11;
 		camode = 0;
 		cim = 0;
 		fr = 0;
@@ -18310,7 +18221,7 @@ function replay() {
 	}
 }
 function fastforwardexit() {
-	fase = 9;
+	gameState = 9;
 	for (var c = 0; c < ncars; c++) {
 		if ((repcar[c].destat != 700) && (repcar[c].destat >= fr)) {
 			embos[c] = 0;
@@ -18354,10 +18265,10 @@ function fastforwardexit() {
 	}
 	camode = 0;
 	cim = 0;
-	fase = 11;
+	gameState = 11;
 }
 function hrewindhreplay() {
-	fase = 9;
+	gameState = 9;
 	fr = 0;
 	for (var c = 0; c < ncars; c++) {
 		destnow[c] = false;
@@ -18408,7 +18319,7 @@ function hrewindhreplay() {
 		rmode = 95;
 		vxz += 90;
 	}
-	fase = 10;
+	gameState = 10;
 }
 function hreplay() {
 	for (var c = 0; c < ncars; c++) {
