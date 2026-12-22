@@ -5360,7 +5360,7 @@ function cpanimate() {
 var nchp = 0;
 var chip = [];
 var carnchp = [0, 0, 0, 0, 0, 0, 0];
-function chipaway(c, x, y, z, ctmag) {
+function chipaway(c, x, y, z, ctmag, vertIdx) {
 	if ((carnchp[c] < 120) && (!onpausefr)) {
 		var ui = -1;
 		for (var i = 0; i < nchp; i++) {
@@ -12830,7 +12830,7 @@ function regn(nr, k, mag, c) {
 						}
 						deformedAny = true;
 
-						if (!rad.isLegacyRad && chipsThisHit < 10 && Math.abs(tmag) > 0.1 && Math.random() > 0.91 && gameState != 9) {
+						if (chipsThisHit < 10 && Math.abs(tmag) > 0.1 && Math.random() > 0.91 && gameState != 9) {
 							chipaway(c, verts[i3], verts[i3 + 1], verts[i3 + 2], tmag, i);
 							chipsThisHit++;
 						}
@@ -12842,7 +12842,7 @@ function regn(nr, k, mag, c) {
 						nsq++;
 						deformedAny = true;
 
-						if (!rad.isLegacyRad && chipsThisHit < 4 && Math.abs(tmag3) > 0.1 && Math.random() > 0.91 && gameState != 9) {
+						if (chipsThisHit < 4 && Math.abs(tmag3) > 0.1 && Math.random() > 0.91 && gameState != 9) {
 							chipaway(c, verts[i3], verts[i3 + 1], verts[i3 + 2], tmag3, i);
 							chipsThisHit++;
 						}
