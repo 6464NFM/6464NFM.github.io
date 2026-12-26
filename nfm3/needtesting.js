@@ -15,6 +15,10 @@ reLitPowerLoss = false;
 calcDamageWithTris = false;
 var crashExaggeration = 2.0;
 
+window.pixelScale = 2.0; // 1 = native CSS res, 1.5 = ~1120x700, 2 = 2x2 pixel blocks (4x fewer pixels)
+window.inputScaleX = 1;
+window.inputScaleY = 1;
+
 var useClassicScrollingBackground = true; 
 var classicBgImageSrc = "data/track.jpg"; 
 var classicBgTint = [1.0, 1.0, 1.0]; 
@@ -3102,7 +3106,7 @@ function drawrad3D(rad, ox, oy, oz, omat, forceUnlit) {
 		// --- ADDED PROCEDURAL BLEND MODE SELECTION ---
 		var envMode = 0.0;
 		if (rad === skydom) envMode = 1.0;
-		else if (rad === ground || (window.proceduralBaseFloor && rad === window.proceduralBaseFloor)) envMode = 2.0;
+		else if (rad === ground || rad.isGround || (window.proceduralBaseFloor && rad === window.proceduralBaseFloor)) envMode = 2.0;else if (rad === ground || (window.proceduralBaseFloor && rad === window.proceduralBaseFloor)) envMode = 2.0;
 		else if (window.proceduralClouds && rad === window.proceduralClouds) envMode = 3.0;
 		else if (window.proceduralMountains && rad === window.proceduralMountains) envMode = 4.0;
 		else if (rad.isParticle) envMode = 5.0; // NEW: Protects transparent particles from the Glass Shader!
@@ -3790,10 +3794,10 @@ function setworld(snapArr, fogcArr, ldx, ldy, ldz, fogD) {
 				if (uDisableFog > 0.5) fogAmount = 0.0; 
 				
 				// --- RAYCAST SHADOW CHECK ---
+				bool receivesShadows = (uEnvBlendMode == 0.0 || uEnvBlendMode == 2.0);
 				float shadow = 0.0;
-				if (uEnableShadows > 0.5) {
+				if (uEnableShadows > 0.5 && receivesShadows) {
 				if (vNdotL < -0.10) {
-					// Back-facing to the sun -> cleanly shaded (no self-shadow stripes)
 					shadow = 1.0;
 				} else if (vNdotL > 0.10) {
 					// Sun-facing -> test shadow map with exact per-cascade slope-scaled bias
@@ -3819,12 +3823,11 @@ function setworld(snapArr, fogcArr, ldx, ldy, ldz, fogD) {
 				}
 				}
 				
-				vec4 finalOutput = mix(vColor, u_fogColor, fogAmount); 
-				bool receivesShadows = (uEnvBlendMode == 0.0 || uEnvBlendMode == 2.0);
-				if (receivesShadows && shadow > 0.5 && vIgnoreShadow < 0.5) { 
-					finalOutput.rgb *= uShadowDarkness; 
+				vec4 finalOutput = mix(vColor, u_fogColor, fogAmount);
+				if (shadow > 0.5 && vIgnoreShadow < 0.5) {
+					finalOutput.rgb *= uShadowDarkness;
 				}
-				gl_FragColor = finalOutput; 
+				gl_FragColor = finalOutput;
 			}`;
 
 		vsSource[6] = `attribute vec4 aVertexPosition; attribute vec4 aVertexColor; attribute vec3 aVertexNormal; uniform mat4 uModelViewMatrix; uniform mat4 uProjectionMatrix; uniform vec3 uCamPos; uniform vec3 uCarPos; varying lowp vec4 vColor; void main(void) { gl_Position = uProjectionMatrix * uModelViewMatrix * aVertexPosition; vec3 worldPos = (uModelViewMatrix * aVertexPosition).xyz + uCamPos; vec3 worldNormal = (uModelViewMatrix * vec4(aVertexNormal, 0.0)).xyz; vec3 toCar = uCarPos - worldPos; float d = dot(worldNormal, toCar); gl_Position.z -= 0.0001 * gl_Position.w; if (d < 0.0) { gl_Position = vec4(0.0, 0.0, 0.0, 0.0); } vColor = aVertexColor; }`;
@@ -5257,7 +5260,7 @@ function loadstage() {
 					Math.floor((cloudsc[1] * (10 - blend) + skyc[1] * blend) / 10),
 					Math.floor((cloudsc[2] * (10 - blend) + skyc[2] * blend) / 10)
 				];
-
+				window.groundChunks = window.groundChunks || [];
 				generateProceduralEnvironment(skyc, fogc, blendedClouds); 
 				// -----------------------------
 				for (var i = 0; i < 3; i++) {
@@ -7006,11 +7009,30 @@ function render() {
 		cmat = cmatStage; // Instantly swap to the optimized camera!
 		
 		gl.disable(gl.DEPTH_TEST);
-		drawrad3D(ground);
+		//drawrad3D(ground);
+		
+		if (window.groundChunks && window.groundChunks.length > 0) {
+			for (var g = 0; g < window.groundChunks.length; g++) {
+				var gChunk = window.groundChunks[g];
+				var maxGDist = dynamicZFar + gChunk.colrad;
+				var gdx = gChunk.cx - camx;
+				var gdz = gChunk.cz - camz;
+				if (gdx * gdx + gdz * gdz <= maxGDist * maxGDist) {
+					drawrad3D(gChunk);
+				}
+			}
+		} else {
+			drawrad3D(ground);
+		}
+		
 		gl.enable(gl.DEPTH_TEST);
 		
 		for (var i = 0; i < nb; i++) {
 			var obj = build[obo[i].typ];
+			var maxDist = dynamicZFar + (obj.colrad || 150);
+			var dx = obo[i].x - camx;
+			var dz = obo[i].z - camz;
+			if (dx * dx + dz * dz > maxDist * maxDist) continue;
 			// --- FIX: NO MORE PROTOTYPE POLLUTION ---
 			var forceUnlit = false;
 			if (obo[i].iscp && (oncheckpoint + 1) == obo[i].iscp) {
@@ -13163,35 +13185,37 @@ function mainEngineLoop(currentTime) {
 	var physicalWidth = Math.floor(window.innerWidth * dpr);
 	var physicalHeight = Math.floor(window.innerHeight * dpr);
 
-	if (canw != physicalWidth || tcanh != physicalHeight) {
-		canw = physicalWidth; 
-		canh = physicalHeight; 
+	var scale = 1.0 / (window.pixelScale || 1);
+	var targetWidth = Math.max(320, Math.floor(window.innerWidth * scale));
+	var targetHeight = Math.max(200, Math.floor(window.innerHeight * scale));
+
+	if (canw != targetWidth || tcanh != targetHeight) {
+		canw = targetWidth;
+		canh = targetHeight;
 		tcanh = canh;
-		
+
 		if (canh > canw) { canh = canw; needrotate = true; } else { needrotate = false; }
-		
-		// The UI scale multipliers will automatically adapt to the super-sampled physical resolution!
-		mw = (canw / 1280); 
-		mh = (canh / 720); 
-		avm = ((mw + mh) / 2); 
+
+		mw = (canw / 1280);
+		mh = (canh / 720);
+		avm = ((mw + mh) / 2);
 		adm = (((canw / canh) - 1.777) * 76);
-		
-		// 1. Set the internal WebGL rendering resolution to match the physical monitor pixels
-		canvas3D.width = canw; 
+
+		window.inputScaleX = canw / window.innerWidth;
+		window.inputScaleY = tcanh / window.innerHeight;
+
+		canvas3D.width = canw;
 		canvas3D.height = canh;
-		
-		// 2. Set the CSS display size to the logical window size so it fits the screen
-		canvas3D.style.width = window.innerWidth + "px"; 
+		canvas3D.style.width = window.innerWidth + "px";
 		canvas3D.style.height = window.innerHeight + "px";
-		
-		canvas3D.style.imageRendering = "pixelated"; // Chrome/Edge/Firefox
-		canvas2D.style.imageRendering = "pixelated";
-		
-		canvas2D.width = canw; 
+		canvas3D.style.imageRendering = "pixelated";
+
+		canvas2D.width = canw;
 		canvas2D.height = tcanh;
-		canvas2D.style.width = window.innerWidth + "px"; 
+		canvas2D.style.width = window.innerWidth + "px";
 		canvas2D.style.height = window.innerHeight + "px";
-		
+		canvas2D.style.imageRendering = "pixelated";
+
 		gl.viewport(0, 0, canw, canh);
 		gofullscreen = false;
 	}
@@ -14943,9 +14967,8 @@ function drawinter() {
 				if ((cp.stage == 1) && (unlocked == 1)) {
 					nkb = 5;
 				}
-				var dpr = window.devicePixelRatio || 1;
-				var touchX = xm[i] * dpr;
-				var touchY = ym[i] * dpr;
+				var touchX = xm[i] * (window.inputScaleX || 1);
+var touchY = ym[i] * (window.inputScaleY || 1);
 				
 				for (var k = 0; k < nkb; k++) {
 					var pypr = py(xpr[k], touchX, ypr[k], touchY);
@@ -17408,9 +17431,8 @@ function drawbutton(onx, xb, yb, wb, hb, cb1, cb2, cb3, cb4, typ, txt, fz, opa, 
 	var hitXMax = (!style) ? mainX + wb + (hb * 0.3) : mainX + wb;
 
 	for (var i = 0; i < mnms; i++) {
-		var dpr = window.devicePixelRatio || 1;
-		var touchX = xm[i] * dpr;
-		var touchY = ym[i] * dpr;
+		var touchX = xm[i] * (window.inputScaleX || 1);
+var touchY = ym[i] * (window.inputScaleY || 1);
 		
 		if (touchX > hitXMin && touchX < hitXMax && touchY > mainY && touchY < mainY + hb) {
 			if (mdown) {
@@ -17540,9 +17562,8 @@ function oncla(onx, xa, ya, wa, ha) {
 		mnms = 1;
 	}
 	for (var i = 0; i < mnms; i++) {
-		var dpr = window.devicePixelRatio || 1;
-		var touchX = xm[i] * dpr;
-		var touchY = ym[i] * dpr;
+		var touchX = xm[i] * (window.inputScaleX || 1);
+var touchY = ym[i] * (window.inputScaleY || 1);
 		if ((touchX > xa) && (touchX < (xa + wa)) && (touchY > ya) && (touchY < (ya + ha))) {
 			if (mdown) {
 				wasonit[i] = onx;
@@ -18675,62 +18696,88 @@ function generateProceduralEnvironment(skyc, fogc, cloudsc) {
 	for (var k=0; k<4; k++) bColors.push(0.0, 1.0, 0.0, 1.0); // Bakes G=1.0 for Ground Blend
 	bIndices.push(0, 1, 2, 1, 3, 2);
 	applyBuffers(window.proceduralBaseFloor, bVerts, bColors, bIndices, 4);
-
-	// --- 1b. GENERATE DETAILED GROUND POLYS ---
-	if (window.stageHasPolys) {
-	var gVerts = [], gColors = [], gIndices = [], gVertCount = 0;
-
-	// INVISIBLE STRUCTURAL PADDING (Fixes WebGL dropping the mesh)
-	var qSize = 10000.0 * 0.1, qy = getY(251); 
-	gVerts.push(-qSize, qy, -qSize, qSize, qy, -qSize, -qSize, qy, qSize, qSize, qy, qSize);
-	for (var k=0; k<4; k++) gColors.push(0.0, 0.0, 0.0, 0.0);
-	gVertCount += 4; // DO NOT ADD TO gIndices!
-
-	function pushGroundFan(cx, cy, cz, pts, pW, gW) {
-		var baseIdx = gVertCount;
-		gVerts.push(-cx * 0.1, getY(cy), cz * 0.1);
-		gColors.push(pW, gW, 0.0, 1.0);
-		gVertCount++;
-		for (var k = 0; k < 8; k++) {
-			gVerts.push(-pts[k][0] * 0.1, getY(pts[k][1]), pts[k][2] * 0.1); 
-			gColors.push(pW, gW, 0.0, 1.0);
-			gVertCount++;
-		}
-		for (var k = 1; k < 8; k++) gIndices.push(baseIdx, baseIdx + k, baseIdx + k + 1);
-		gIndices.push(baseIdx, baseIdx + 8, baseIdx + 1);
+	
+	for (var cIdx = 0; cIdx < window.groundChunks.length; cIdx++) {
+		var oc = window.groundChunks[cIdx];
+		if (oc.vbuf) gl.deleteBuffer(oc.vbuf);
+		if (oc.cbuf) gl.deleteBuffer(oc.cbuf);
+		if (oc.nbuf) gl.deleteBuffer(oc.nbuf);
+		if (oc.ibuf) gl.deleteBuffer(oc.ibuf);
 	}
-	
-	// Translate the Modder's NFMM Texture Mix (0 to 100) into a float
-	var mixF = window.stagePolysMix !== -1 ? (window.stagePolysMix / 100.0 * 0.1) : 1.0;
-	
-	for (var loop = 0; loop < 2; loop++) {
-			for (var i = 0; i < nrw * ncl; i++) {
-				// Base procedural weights
-				var pW = pcv[i] / (loop===0 ? 2.0 : 1.0);
-				var gW = (loop===0 ? 1.0 : 0.0) / (loop===0 ? 2.0 : 1.0);
-				
-				// --- NEW TEXTURE BLEND MATH ---
-				// If a mix was provided, bleed the ground weight dynamically into the poly weight!
-				if (window.stagePolysMix !== -1) {
-					var oldPW = pW;
-					pW = oldPW * mixF;
-					gW = gW + (oldPW * (1.0 - mixF));
+	window.groundChunks = [];
+
+	// --- 1b. GENERATE CHUNKED GROUND POLYS ---
+	ground.loaded = 0; // Drawn via window.groundChunks instead
+	if (window.stageHasPolys) {
+		var CHUNK_CELLS = 6; // 6x6 grid cells per chunk (~576 tris each)
+		var mixF = window.stagePolysMix !== -1 ? (window.stagePolysMix / 100.0 * 0.1) : 1.0;
+
+		var numChunksX = Math.ceil(nrw / CHUNK_CELLS);
+		var numChunksZ = Math.ceil(ncl / CHUNK_CELLS);
+
+		for (var cz = 0; cz < numChunksZ; cz++) {
+			for (var cxC = 0; cxC < numChunksX; cxC++) {
+				var gVerts = [], gColors = [], gIndices = [], gVertCount = 0;
+				var minWX = Infinity, maxWX = -Infinity, minWZ = Infinity, maxWZ = -Infinity;
+
+				var xStart = cxC * CHUNK_CELLS, xEnd = Math.min(nrw, xStart + CHUNK_CELLS);
+				var zStart = cz * CHUNK_CELLS, zEnd = Math.min(ncl, zStart + CHUNK_CELLS);
+
+				for (var loop = 0; loop < 2; loop++) {
+					for (var gz = zStart; gz < zEnd; gz++) {
+						for (var gx = xStart; gx < xEnd; gx++) {
+							var i = gz * nrw + gx;
+							var pW = pcv[i] / (loop === 0 ? 2.0 : 1.0);
+							var gW = (loop === 0 ? 1.0 : 0.0) / (loop === 0 ? 2.0 : 1.0);
+
+							if (window.stagePolysMix !== -1) {
+								var oldPW = pW;
+								pW = oldPW * mixF;
+								gW = gW + (oldPW * (1.0 - mixF));
+							}
+
+							var cxSum = 0, czSum = 0;
+							var baseIdx = gVertCount;
+							gVertCount += 9;
+
+							// Reserve center slot, fill rim points, then fill center
+							var ptsX = [], ptsZ = [];
+							for (var j = 0; j < 8; j++) {
+								var px = Math.floor((loop === 0 ? (ogpx[i * 8 + j] * pvr[i * 8 + j]) : ogpx[i * 8 + j]) + cgpx[i]);
+								var pz = Math.floor((loop === 0 ? (ogpz[i * 8 + j] * pvr[i * 8 + j]) : ogpz[i * 8 + j]) + cgpz[i]);
+								var wx = -px * 0.1, wz = pz * 0.1;
+								ptsX[j] = wx; ptsZ[j] = wz;
+								if (wx < minWX) minWX = wx; if (wx > maxWX) maxWX = wx;
+								if (wz < minWZ) minWZ = wz; if (wz > maxWZ) maxWZ = wz;
+								cxSum += wx; czSum += wz;
+							}
+
+							var gy = getY(250);
+							gVerts.push(cxSum / 8, gy, czSum / 8);
+							gColors.push(pW, gW, 0.0, 1.0);
+							for (var k = 0; k < 8; k++) {
+								gVerts.push(ptsX[k], gy, ptsZ[k]);
+								gColors.push(pW, gW, 0.0, 1.0);
+							}
+							for (var k = 1; k < 8; k++) gIndices.push(baseIdx, baseIdx + k, baseIdx + k + 1);
+							gIndices.push(baseIdx, baseIdx + 8, baseIdx + 1);
+						}
+					}
 				}
-				
-				var pts = [], cx = 0, cz = 0;
-				for (var j = 0; j < 8; j++) {
-					var px = Math.floor((loop===0 ? (ogpx[i*8+j]*pvr[i*8+j]) : ogpx[i*8+j]) + cgpx[i]);
-					var pz = Math.floor((loop===0 ? (ogpz[i*8+j]*pvr[i*8+j]) : ogpz[i*8+j]) + cgpz[i]);
-					pts.push([px, 250, pz]);
-					cx += px; cz += pz;
+
+				if (gIndices.length > 0) {
+					var chunk = newrad3D();
+					chunk.isGround = true;
+					chunk.disableFog = false;
+					chunk.cx = (minWX + maxWX) * 0.5;
+					chunk.cz = (minWZ + maxWZ) * 0.5;
+					var hx = (maxWX - minWX) * 0.5, hz = (maxWZ - minWZ) * 0.5;
+					chunk.colrad = Math.sqrt(hx * hx + hz * hz);
+					applyBuffers(chunk, gVerts, gColors, gIndices, gVertCount);
+					window.groundChunks.push(chunk);
 				}
-				pushGroundFan(cx/8, 250, cz/8, pts, pW, gW);
 			}
 		}
-	ground.disableFog = false;
-	applyBuffers(ground, gVerts, gColors, gIndices, gVertCount);
-	} else {
-		ground.loaded = 0; // Completely bypass drawing!
 	}
 
 	// ========================================================
